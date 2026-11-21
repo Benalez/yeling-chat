@@ -65,7 +65,7 @@ jobs:
                   "                val curStr = ext::class.java.methods.firstOrNull {\n"
                   "                    it.name == \"getCompileSdkVersion\" && it.parameterCount == 0\n"
                   "                }?.invoke(ext)?.toString() ?: \"\"\n"
-                  "                val curNum = getIntSdk ?: Regex(\"\\\\d+\").find(curStr)?.value?.toIntOrNull() ?: 0\n"
+                  "                val curNum = getIntSdk ?: Regex(\"[0-9]+\").find(curStr)?.value?.toIntOrNull() ?: 0\n"
                   "                if (curNum < 36) {\n"
                   "                    val setSdk = ext::class.java.methods.firstOrNull {\n"
                   "                        it.name == \"setCompileSdk\" && it.parameterCount == 1 &&\n"
