@@ -51,6 +51,61 @@ jobs:
                   txt = re.sub(r"\bcompileSdk\s+(?:flutter\.compileSdkVersion|\d+)", "compileSdk 36", txt)
                   txt = re.sub(r"\bcompileSdkVersion\s+(?:flutter\.compileSdkVersion|\d+)", "compileSdkVersion 36", txt)
                   p.write_text(txt, encoding="utf-8")
+
+          root_kts = Path("android/build.gradle.kts")
+          if root_kts.exists():
+              hook_kts = (
+                  "subprojects {\n"
+                  "    afterEvaluate {\n"
+                  "        if (plugins.hasPlugin(\"com.android.library\")) {\n"
+                  "            extensions.findByName(\"android\")?.let { ext ->\n"
+                  "                val getIntSdk = ext::class.java.methods.firstOrNull {\n"
+                  "                    it.name == \"getCompileSdk\" && it.parameterCount == 0\n"
+                  "                }?.invoke(ext) as? Int\n"
+                  "                val curStr = ext::class.java.methods.firstOrNull {\n"
+                  "                    it.name == \"getCompileSdkVersion\" && it.parameterCount == 0\n"
+                  "                }?.invoke(ext)?.toString() ?: \"\"\n"
+                  "                val curNum = getIntSdk ?: Regex(\"\\\\d+\").find(curStr)?.value?.toIntOrNull() ?: 0\n"
+                  "                if (curNum < 36) {\n"
+                  "                    val setSdk = ext::class.java.methods.firstOrNull {\n"
+                  "                        it.name == \"setCompileSdk\" && it.parameterCount == 1 &&\n"
+                  "                            it.parameterTypes[0].name in setOf(\"java.lang.Integer\", \"int\")\n"
+                  "                    } ?: ext::class.java.methods.firstOrNull {\n"
+                  "                        it.name == \"setCompileSdkVersion\" && it.parameterCount == 1 &&\n"
+                  "                            it.parameterTypes[0].name == \"int\"\n"
+                  "                    }\n"
+                  "                    setSdk?.invoke(ext, 36)\n"
+                  "                }\n"
+                  "            }\n"
+                  "        }\n"
+                  "    }\n"
+                  "}\n\n"
+              )
+              txt = root_kts.read_text(encoding="utf-8")
+              if "subprojects {" in txt:
+                  txt = re.sub(r"(?m)^subprojects\s*\{", hook_kts + "subprojects {", txt, count=1)
+              else:
+                  txt += "\n" + hook_kts
+              root_kts.write_text(txt, encoding="utf-8")
+              print("=== Patched android/build.gradle.kts ===")
+              print(txt)
+
+          root_groovy = Path("android/build.gradle")
+          if root_groovy.exists():
+              hook_groovy = (
+                  "\nsubprojects {\n"
+                  "    afterEvaluate { project ->\n"
+                  "        if (project.plugins.hasPlugin('com.android.library') && project.hasProperty('android')) {\n"
+                  "            project.android {\n"
+                  "                compileSdkVersion 36\n"
+                  "            }\n"
+                  "        }\n"
+                  "    }\n"
+                  "}\n"
+              )
+              txt = root_groovy.read_text(encoding="utf-8")
+              txt = re.sub(r"(?m)^subprojects\s*\{", hook_groovy + "subprojects {", txt, count=1)
+              root_groovy.write_text(txt, encoding="utf-8")
           EOF
       - name: Analyze & Test Flutter
         working-directory: app
