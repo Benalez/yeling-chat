@@ -30,7 +30,6 @@ jobs:
           java-version: "17"
       - uses: subosito/flutter-action@v2
         with:
-          flutter-version: "3.24.5"
           channel: "stable"
       - name: Generate Android runner & apply permissions
         working-directory: app
@@ -46,7 +45,11 @@ jobs:
               if p.exists():
                   txt = p.read_text(encoding="utf-8")
                   txt = re.sub(r"minSdk\s*=\s*flutter\.minSdkVersion", "minSdk = 24", txt)
+                  txt = re.sub(r"minSdk\s+flutter\.minSdkVersion", "minSdk 24", txt)
                   txt = re.sub(r"minSdkVersion\s+flutter\.minSdkVersion", "minSdkVersion 24", txt)
+                  txt = re.sub(r"\bcompileSdk\s*=\s*(?:flutter\.compileSdkVersion|\d+)", "compileSdk = 36", txt)
+                  txt = re.sub(r"\bcompileSdk\s+(?:flutter\.compileSdkVersion|\d+)", "compileSdk 36", txt)
+                  txt = re.sub(r"\bcompileSdkVersion\s+(?:flutter\.compileSdkVersion|\d+)", "compileSdkVersion 36", txt)
                   p.write_text(txt, encoding="utf-8")
           EOF
       - name: Analyze & Test Flutter
@@ -70,7 +73,6 @@ jobs:
       - uses: actions/checkout@v4
       - uses: subosito/flutter-action@v2
         with:
-          flutter-version: "3.24.5"
           channel: "stable"
       - name: Generate iOS runner & apply permissions
         working-directory: app
@@ -84,12 +86,14 @@ jobs:
           p = Path("ios/Podfile")
           if p.exists():
               txt = p.read_text(encoding="utf-8")
-              txt = re.sub(r"#\s*platform :ios,.*", "platform :ios, '13.0'", txt)
+              txt, n = re.subn(r"^\s*#?\s*platform\s*:ios,.*", "platform :ios, '15.5'", txt, flags=re.M)
+              if n == 0:
+                  txt = "platform :ios, '15.5'\n" + txt
               p.write_text(txt, encoding="utf-8")
           pbx = Path("ios/Runner.xcodeproj/project.pbxproj")
           if pbx.exists():
               txt = pbx.read_text(encoding="utf-8")
-              txt = re.sub(r"IPHONEOS_DEPLOYMENT_TARGET = [0-9.]+;", "IPHONEOS_DEPLOYMENT_TARGET = 13.0;", txt)
+              txt = re.sub(r"IPHONEOS_DEPLOYMENT_TARGET = [0-9.]+;", "IPHONEOS_DEPLOYMENT_TARGET = 15.5;", txt)
               pbx.write_text(txt, encoding="utf-8")
           EOF
       - name: Analyze & Build unsigned iOS app
