@@ -76,12 +76,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       const Text('已保存连接档案', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
                       TextButton.icon(
                         onPressed: () {
-                          Navigator.of(context).push(
+                          final nav = Navigator.of(context);
+                          nav.push(
                             MaterialPageRoute(
                               builder: (_) => PairingScreen(
                                 onSave: (p) async {
                                   await widget.onUpsertProfile(p);
-                                  if (mounted) Navigator.of(context).pop();
+                                  if (nav.mounted) nav.pop();
                                 },
                               ),
                             ),
@@ -108,13 +109,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           IconButton(
                             icon: const Icon(Icons.edit_outlined, size: 20),
                             onPressed: () {
-                              Navigator.of(context).push(
+                              final nav = Navigator.of(context);
+                              nav.push(
                                 MaterialPageRoute(
                                   builder: (_) => PairingScreen(
                                     initialProfile: prof,
                                     onSave: (p) async {
                                       await widget.onUpsertProfile(p);
-                                      if (mounted) Navigator.of(context).pop();
+                                      if (nav.mounted) nav.pop();
                                     },
                                   ),
                                 ),
@@ -162,9 +164,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     width: double.infinity,
                     child: OutlinedButton.icon(
                       onPressed: () async {
+                        final messenger = ScaffoldMessenger.of(context);
                         await Clipboard.setData(ClipboardData(text: _pairUri));
                         if (!mounted) return;
-                        ScaffoldMessenger.of(context).showSnackBar(
+                        messenger.showSnackBar(
                           const SnackBar(content: Text('已复制配对串，请妥善保管（内含网关密钥）')),
                         );
                       },
@@ -204,9 +207,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       Expanded(
                         child: OutlinedButton.icon(
                           onPressed: () async {
+                            final messenger = ScaffoldMessenger.of(context);
                             await widget.gateway.store.clearMediaCache(active.id);
                             if (!mounted) return;
-                            ScaffoldMessenger.of(context).showSnackBar(
+                            messenger.showSnackBar(
                               const SnackBar(content: Text('已清理本地图片与语音缓存')),
                             );
                           },

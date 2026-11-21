@@ -18,7 +18,7 @@ jobs:
         run: python -m pip install -r requirements.txt
       - name: Run gateway pytest
         working-directory: gateway
-        run: pytest -v
+        run: python -m pytest -v
 
   build-android:
     runs-on: ubuntu-latest
@@ -36,6 +36,7 @@ jobs:
         working-directory: app
         run: |
           flutter create --org com.yeling --project-name yeling_chat --platforms=android .
+          rm -f test/widget_test.dart
           cp native_config/android/AndroidManifest.xml android/app/src/main/AndroidManifest.xml
           python3 - <<'EOF'
           from pathlib import Path
@@ -75,6 +76,7 @@ jobs:
         working-directory: app
         run: |
           flutter create --org com.yeling --project-name yeling_chat --platforms=ios .
+          rm -f test/widget_test.dart
           cp native_config/ios/Info.plist ios/Runner/Info.plist
           python3 - <<'EOF'
           from pathlib import Path
