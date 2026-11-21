@@ -1,0 +1,388 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1" />
+  <title>Yeling Gateway 联调台</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #0f1117;
+      --card: #181c26;
+      --border: #2b3245;
+      --text: #eef1f7;
+      --muted: #98a2b3;
+      --accent: #6c8cff;
+      --user-bubble: #375dfb;
+      --bot-bubble: #232837;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      height: 100dvh;
+      display: flex;
+      flex-direction: column;
+    }
+    header {
+      padding: 10px 14px;
+      background: var(--card);
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .status-dot {
+      display: inline-block;
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      background: #ef4444;
+      margin-right: 6px;
+    }
+    .status-dot.ok { background: #22c55e; }
+    .bar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+    input, button {
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: #10131a;
+      color: var(--text);
+      padding: 7px 10px;
+      font-size: 14px;
+    }
+    button {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #fff;
+      cursor: pointer;
+      font-weight: 600;
+    }
+    button.secondary {
+      background: transparent;
+      border-color: var(--border);
+      color: var(--text);
+    }
+    #chat {
+      flex: 1;
+      overflow-y: auto;
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .msg-row {
+      display: flex;
+      flex-direction: column;
+      max-width: 80%;
+    }
+    .msg-row.user { align-self: flex-end; align-items: flex-end; }
+    .msg-row.bot { align-self: flex-start; align-items: flex-start; }
+    .meta {
+      font-size: 11px;
+      color: var(--muted);
+      margin-bottom: 3px;
+    }
+    .bubble {
+      padding: 9px 12px;
+      border-radius: 14px;
+      line-height: 1.45;
+      white-space: pre-wrap;
+      word-break: break-word;
+      cursor: pointer;
+    }
+    .msg-row.user .bubble { background: var(--user-bubble); border-bottom-right-radius: 4px; }
+    .msg-row.bot .bubble { background: var(--bot-bubble); border-bottom-left-radius: 4px; }
+    .bubble img {
+      display: block;
+      max-width: 240px;
+      max-height: 280px;
+      border-radius: 8px;
+      margin-top: 6px;
+    }
+    .quote-chip {
+      font-size: 12px;
+      padding: 4px 8px;
+      border-left: 3px solid rgba(255,255,255,.45);
+      background: rgba(0,0,0,.22);
+      border-radius: 4px;
+      margin-bottom: 6px;
+    }
+    footer {
+      padding: 10px 14px;
+      background: var(--card);
+      border-top: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    #replyBanner {
+      display: none;
+      font-size: 12px;
+      color: var(--muted);
+      background: #121620;
+      padding: 6px 10px;
+      border-radius: 8px;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .composer { display: flex; gap: 8px; align-items: center; }
+    .composer input[type="text"] { flex: 1; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="bar">
+      <span id="wsDot" class="status-dot"></span>
+      <strong id="botTitle">夜绫 Gateway 联调</strong>
+      <span id="obState" style="font-size:12px;color:var(--muted);">未连接</span>
+    </div>
+    <div class="bar">
+      <input id="tokenInput" type="password" placeholder="粘贴 access_token" style="width:220px;" />
+      <button id="connectBtn">连接</button>
+      <button id="scheduleBtn" class="secondary">查本周课表</button>
+      <button id="pairBtn" class="secondary">复制配对串</button>
+      <button id="pokeBtn" class="secondary">戳一戳</button>
+      <button id="pushBtn" class="secondary">测推送</button>
+    </div>
+  </header>
+
+  <main id="chat"></main>
+
+  <footer>
+    <div id="replyBanner">
+      <span id="replyText"></span>
+      <button id="cancelReplyBtn" class="secondary" style="padding:2px 8px;font-size:12px;">取消</button>
+    </div>
+    <div class="composer">
+      <input id="fileInput" type="file" accept="image/*,audio/*" style="display:none;" />
+      <button id="imgBtn" class="secondary">图片</button>
+      <button id="faceBtn" class="secondary">[表情:微笑]</button>
+      <input id="msgInput" type="text" placeholder="发消息给夜绫... (点击气泡可引用)" />
+      <button id="sendBtn">发送</button>
+    </div>
+  </footer>
+
+  <script>
+    const chatEl = document.getElementById("chat");
+    const tokenInput = document.getElementById("tokenInput");
+    const wsDot = document.getElementById("wsDot");
+    const obState = document.getElementById("obState");
+    const botTitle = document.getElementById("botTitle");
+    const msgInput = document.getElementById("msgInput");
+    const replyBanner = document.getElementById("replyBanner");
+    const replyText = document.getElementById("replyText");
+    const seenSeq = new Set();
+    const msgMap = new Map();
+    let lastSeq = 0;
+    let replyToId = null;
+    let ws = null;
+    let typingTimer = null;
+    let baseStatusText = "未连接";
+
+    function showBaseStatus(text) {
+      baseStatusText = text;
+      obState.textContent = text;
+    }
+
+    function showTyping(isTyping, ttlSec) {
+      if (typingTimer) { clearTimeout(typingTimer); typingTimer = null; }
+      if (isTyping) {
+        obState.textContent = `${botTitle.textContent || "夜绫"} 正在输入…`;
+        typingTimer = setTimeout(() => { obState.textContent = baseStatusText; }, (ttlSec || 6) * 1000);
+      } else {
+        obState.textContent = baseStatusText;
+      }
+    }
+
+    tokenInput.value = localStorage.getItem("yeling_debug_token") || "";
+
+    function authHeaders() {
+      return { Authorization: "Bearer " + tokenInput.value.trim() };
+    }
+
+    function setReply(msg) {
+      if (!msg) {
+        replyToId = null;
+        replyBanner.style.display = "none";
+        return;
+      }
+      replyToId = msg.onebot_msg_id;
+      replyText.textContent = "引用 #" + msg.onebot_msg_id + ": " + (msg.plain_text || "[媒体消息]").slice(0, 40);
+      replyBanner.style.display = "flex";
+    }
+
+    async function loadProtectedMedia(url, el, kind) {
+      try {
+        const res = await fetch(url, { headers: authHeaders() });
+        if (!res.ok) return;
+        const blob = await res.blob();
+        el.src = URL.createObjectURL(blob);
+      } catch (_) {}
+    }
+
+    function appendMessage(msg) {
+      if (!msg || seenSeq.has(msg.seq_id)) return;
+      seenSeq.add(msg.seq_id);
+      lastSeq = Math.max(lastSeq, msg.seq_id);
+      msgMap.set(msg.onebot_msg_id, msg);
+
+      const row = document.createElement("div");
+      row.className = "msg-row " + (msg.direction === "user" ? "user" : "bot");
+
+      const meta = document.createElement("div");
+      meta.className = "meta";
+      const d = new Date((msg.created_at || 0) * 1000);
+      meta.textContent = `${msg.sender_name || msg.direction} · #${msg.onebot_msg_id} · ${d.toLocaleTimeString()}`;
+
+      const bubble = document.createElement("div");
+      bubble.className = "bubble";
+      bubble.onclick = () => setReply(msg);
+
+      if (msg.reply_to_msg_id) {
+        const q = document.createElement("div");
+        q.className = "quote-chip";
+        const ref = msgMap.get(msg.reply_to_msg_id);
+        q.textContent = "回复 #" + msg.reply_to_msg_id + (ref ? ": " + (ref.plain_text || "[媒体]").slice(0, 32) : "");
+        bubble.appendChild(q);
+      }
+
+      for (const seg of (msg.segments || [])) {
+        if (seg.type === "text" && seg.text) {
+          const span = document.createElement("span");
+          span.textContent = seg.text;
+          bubble.appendChild(span);
+        } else if (seg.type === "face") {
+          const span = document.createElement("span");
+          span.textContent = `[表情:${seg.name || seg.id || ""}]`;
+          bubble.appendChild(span);
+        } else if (seg.type === "image" && seg.url) {
+          const img = document.createElement("img");
+          img.alt = seg.filename || "image";
+          loadProtectedMedia(seg.url, img, "image");
+          bubble.appendChild(img);
+        } else if (seg.type === "record" && seg.url) {
+          const audio = document.createElement("audio");
+          audio.controls = true;
+          loadProtectedMedia(seg.url, audio, "record");
+          bubble.appendChild(audio);
+        }
+      }
+      if (!bubble.childNodes.length && msg.plain_text) {
+        bubble.textContent = msg.plain_text;
+      }
+
+      row.appendChild(meta);
+      row.appendChild(bubble);
+      chatEl.appendChild(row);
+      chatEl.scrollTop = chatEl.scrollHeight;
+    }
+
+    async function syncMessages() {
+      const res = await fetch(`/api/v1/messages/sync?after_seq=${lastSeq}&limit=200`, {
+        headers: authHeaders()
+      });
+      if (!res.ok) throw new Error("鉴权失败");
+      const data = await res.json();
+      for (const m of (data.messages || [])) appendMessage(m);
+    }
+
+    async function connect() {
+      const token = tokenInput.value.trim();
+      if (!token) { alert("请先填写 access_token"); return; }
+      localStorage.setItem("yeling_debug_token", token);
+      if (ws) { ws.close(); ws = null; }
+
+      await syncMessages();
+      const wsProto = location.protocol === "https:" ? "wss:" : "ws:";
+      ws = new WebSocket(`${wsProto}//${location.host}/ws?token=${encodeURIComponent(token)}`);
+      ws.onopen = () => { wsDot.classList.add("ok"); };
+      ws.onclose = () => { wsDot.classList.remove("ok"); showBaseStatus("WS 已断开"); };
+      ws.onmessage = (ev) => {
+        const frame = JSON.parse(ev.data);
+        if (frame.type === "hello") {
+          botTitle.textContent = frame.data.bot_name || "夜绫";
+          showBaseStatus(frame.data.onebot_connected ? "AstrBot 已连线" : "等待 AstrBot 连入");
+          syncMessages();
+        } else if (frame.type === "status") {
+          showBaseStatus(frame.data.onebot_connected ? "AstrBot 已连线" : "AstrBot 断开");
+        } else if (frame.type === "typing") {
+          showTyping(Boolean(frame.data.typing), frame.data.ttl_seconds);
+        } else if (frame.type === "message") {
+          if (frame.data && frame.data.direction === "bot") showTyping(false, 0);
+          appendMessage(frame.data);
+        } else if (frame.type === "poke") {
+          showBaseStatus(`${frame.data.sender_name || "夜绫"} 戳了戳你`);
+        }
+      };
+    }
+
+    async function sendSegments(segments) {
+      const body = {
+        segments,
+        reply_to_msg_id: replyToId,
+        client_msg_id: crypto.randomUUID ? crypto.randomUUID() : String(Date.now())
+      };
+      setReply(null);
+      const res = await fetch("/api/v1/messages/send", {
+        method: "POST",
+        headers: { ...authHeaders(), "Content-Type": "application/json" },
+        body: JSON.stringify(body)
+      });
+      const data = await res.json();
+      if (data.message) appendMessage(data.message);
+    }
+
+    document.getElementById("connectBtn").onclick = () => connect().catch(e => alert(e.message));
+    document.getElementById("cancelReplyBtn").onclick = () => setReply(null);
+    document.getElementById("sendBtn").onclick = () => {
+      const t = msgInput.value.trim();
+      if (!t) return;
+      msgInput.value = "";
+      sendSegments([{ type: "text", text: t }]);
+    };
+    msgInput.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") document.getElementById("sendBtn").click();
+    });
+    document.getElementById("faceBtn").onclick = () => {
+      msgInput.value += "[表情:微笑]";
+      msgInput.focus();
+    };
+    document.getElementById("imgBtn").onclick = () => document.getElementById("fileInput").click();
+    document.getElementById("fileInput").onchange = async (e) => {
+      const f = e.target.files[0];
+      if (!f) return;
+      const kind = f.type.startsWith("audio/") ? "record" : "image";
+      const fd = new FormData();
+      fd.append("file", f);
+      const res = await fetch(`/api/v1/media/upload?kind=${kind}`, {
+        method: "POST",
+        headers: authHeaders(),
+        body: fd
+      });
+      const data = await res.json();
+      if (data.media) {
+        await sendSegments([{ type: kind, media_id: data.media.media_id }]);
+      }
+      e.target.value = "";
+    };
+    document.getElementById("scheduleBtn").onclick = () => sendSegments([{ type: "text", text: "/课表 本周" }]);
+    document.getElementById("pairBtn").onclick = async () => {
+      const r = await fetch("/api/v1/pairing", { headers: authHeaders() });
+      const data = await r.json();
+      if (data.uri && navigator.clipboard) {
+        await navigator.clipboard.writeText(data.uri);
+      }
+      prompt("手机端 / 朋友一键导入配对串（yeling://pair）：", data.uri || JSON.stringify(data));
+    };
+    document.getElementById("pokeBtn").onclick = () => fetch("/api/v1/messages/poke", { method: "POST", headers: authHeaders() });
+    document.getElementById("pushBtn").onclick = async () => {
+      const r = await fetch("/api/v1/push/test", { method: "POST", headers: authHeaders() });
+      alert(JSON.stringify(await r.json()));
+    };
+  </script>
+</body>
+</html>

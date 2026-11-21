@@ -1,0 +1,14 @@
+node_modules/
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+gateway/gateway_config.json
+gateway/gateway_data/
+app/.dart_tool/
+app/build/
+app/.flutter-plugins*
+app/android/
+app/ios/
+
+dist/

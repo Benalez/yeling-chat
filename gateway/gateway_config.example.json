@@ -1,0 +1,36 @@
+{
+  "gateway": {
+    "host": "127.0.0.1",
+    "port": 8765,
+    "tls_enabled": true,
+    "extra_sans": [
+      "127.0.0.1",
+      "localhost"
+    ],
+    "data_dir": "gateway_data"
+  },
+  "onebot": {
+    "ws_url": "ws://127.0.0.1:6199/ws",
+    "ws_token": "",
+    "bot_uin": 100000001,
+    "bot_nickname": "夜绫",
+    "user_uin": 200000001,
+    "user_nickname": "主人",
+    "reconnect_min_seconds": 1.0,
+    "reconnect_max_seconds": 30.0,
+    "heartbeat_interval_seconds": 15.0
+  },
+  "auth": {
+    "access_token": ""
+  },
+  "push": {
+    "bark_url": "",
+    "bark_sound": "minuet",
+    "bark_group": "yeling",
+    "app_url_scheme": "yelingchat://open",
+    "ntfy_url": "",
+    "ntfy_topic": "",
+    "offline_grace_seconds": 1.5,
+    "notify_preview": true
+  }
+}

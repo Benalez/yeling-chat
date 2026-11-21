@@ -1,0 +1,612 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/io_client.dart';
+import 'package:path/path.dart' as p;
+import 'package:uuid/uuid.dart';
+import 'package:web_socket_channel/io.dart';
+import 'package:web_socket_channel/web_socket_channel.dart';
+
+import '../models/chat_message.dart';
+import '../models/server_profile.dart';
+import 'local_store.dart';
+import 'pinned_http_client.dart';
+
+class GatewayCheckResult {
+  const GatewayCheckResult({
+    required this.ok,
+    required this.onebotConnected,
+    this.botName = '',
+    this.tlsSha256 = '',
+    this.pushConfigured = false,
+    this.error = '',
+  });
+
+  final bool ok;
+  final bool onebotConnected;
+  final String botName;
+  final String tlsSha256;
+  final bool pushConfigured;
+  final String error;
+}
+
+class GatewayClient extends ChangeNotifier {
+  GatewayClient({required this.store});
+
+  final LocalStore store;
+  final _uuid = const Uuid();
+
+  ServerProfile? _profile;
+  HttpClient? _rawClient;
+  http.Client? _httpClient;
+  WebSocketChannel? _ws;
+  StreamSubscription<dynamic>? _wsSub;
+  Timer? _pingTimer;
+  Timer? _reconnectTimer;
+  Timer? _typingTimer;
+
+  bool _disposed = false;
+  bool _manualDisconnect = false;
+  int _reconnectAttempt = 0;
+
+  final List<ChatMessage> _messages = [];
+  final Map<int, ChatMessage> _byOnebotId = {};
+  final Set<int> _seenSeqIds = {};
+  final StreamController<String> _pokeController = StreamController.broadcast();
+
+  bool wsConnected = false;
+  bool onebotConnected = false;
+  bool isTyping = false;
+  int latestSeqId = 0;
+  int lastReadSeqId = 0;
+  String? connectionError;
+
+  ServerProfile? get profile => _profile;
+  List<ChatMessage> get messages => List.unmodifiable(_messages);
+  Stream<String> get onPoke => _pokeController.stream;
+
+  ChatMessage? findByOnebotId(int? id) => id == null ? null : _byOnebotId[id];
+
+  static Future<GatewayCheckResult> probeProfile(ServerProfile prof) async {
+    final host = Uri.tryParse(prof.httpBaseUrl)?.host;
+    final raw = createPinnedHttpClient(expectedPin: prof.tlsSha256, allowedHost: host);
+    final client = IOClient(raw);
+    try {
+      final healthRes = await client.get(
+        Uri.parse('${prof.httpBaseUrl}/api/v1/health'),
+      );
+      if (healthRes.statusCode != 200) {
+        return GatewayCheckResult(
+          ok: false,
+          onebotConnected: false,
+          error: 'HTTP ${healthRes.statusCode}',
+        );
+      }
+      final profRes = await client.get(
+        Uri.parse('${prof.httpBaseUrl}/api/v1/profile'),
+        headers: {'Authorization': 'Bearer ${prof.accessToken}'},
+      );
+      if (profRes.statusCode == 401) {
+        return const GatewayCheckResult(
+          ok: false,
+          onebotConnected: false,
+          error: 'Access Token 验证失败 (401)',
+        );
+      }
+      if (profRes.statusCode != 200) {
+        return GatewayCheckResult(
+          ok: false,
+          onebotConnected: false,
+          error: 'Profile API ${profRes.statusCode}',
+        );
+      }
+      final body = jsonDecode(profRes.body) as Map<String, dynamic>;
+      return GatewayCheckResult(
+        ok: true,
+        onebotConnected: body['onebot_connected'] == true,
+        botName: (body['bot_name'] ?? '夜绫').toString(),
+        tlsSha256: (body['tls_sha256'] ?? '').toString(),
+        pushConfigured: body['push_configured'] == true,
+      );
+    } catch (e) {
+      return GatewayCheckResult(ok: false, onebotConnected: false, error: '$e');
+    } finally {
+      client.close();
+      raw.close(force: true);
+    }
+  }
+
+  Future<void> activateProfile(ServerProfile profile) async {
+    await disconnect();
+    _profile = profile;
+    _manualDisconnect = false;
+    _reconnectAttempt = 0;
+    connectionError = null;
+    _messages.clear();
+    _byOnebotId.clear();
+    _seenSeqIds.clear();
+    latestSeqId = await store.getMaxSeqId(profile.id);
+    lastReadSeqId = profile.lastReadSeqId;
+
+    final cached = await store.loadMessages(profile.id, limit: 250);
+    for (final msg in cached) {
+      _insertLocalMessage(msg, persist: false);
+    }
+    notifyListeners();
+
+    await _connectAndSync();
+  }
+
+  Future<void> disconnect() async {
+    _manualDisconnect = true;
+    _pingTimer?.cancel();
+    _reconnectTimer?.cancel();
+    _typingTimer?.cancel();
+    await _wsSub?.cancel();
+    _wsSub = null;
+    await _ws?.sink.close();
+    _ws = null;
+    _httpClient?.close();
+    _httpClient = null;
+    _rawClient?.close(force: true);
+    _rawClient = null;
+    wsConnected = false;
+    isTyping = false;
+    notifyListeners();
+  }
+
+  void _ensureHttpClient() {
+    final prof = _profile;
+    if (prof == null || _httpClient != null) return;
+    final host = Uri.tryParse(prof.httpBaseUrl)?.host;
+    _rawClient = createPinnedHttpClient(expectedPin: prof.tlsSha256, allowedHost: host);
+    _httpClient = IOClient(_rawClient!);
+  }
+
+  Map<String, String> get _authHeaders => {
+        'Authorization': 'Bearer ${_profile?.accessToken ?? ''}',
+      };
+
+  Future<void> _connectAndSync() async {
+    if (_disposed || _profile == null || _manualDisconnect) return;
+    _ensureHttpClient();
+    await syncMessages();
+    _openWebSocket();
+  }
+
+  void _openWebSocket() {
+    final prof = _profile;
+    if (_disposed || prof == null || _manualDisconnect) return;
+    _ensureHttpClient();
+
+    try {
+      final wsUri = Uri.parse(prof.wsUrl).replace(
+        queryParameters: {'token': prof.accessToken},
+      );
+      _ws = IOWebSocketChannel.connect(
+        wsUri,
+        customClient: _rawClient,
+        pingInterval: const Duration(seconds: 20),
+      );
+      _wsSub = _ws!.stream.listen(
+        _handleWsMessage,
+        onError: (err) {
+          wsConnected = false;
+          connectionError = '连接异常: $err';
+          notifyListeners();
+          _scheduleReconnect();
+        },
+        onDone: () {
+          wsConnected = false;
+          notifyListeners();
+          _scheduleReconnect();
+        },
+      );
+      _pingTimer?.cancel();
+      _pingTimer = Timer.periodic(const Duration(seconds: 18), (_) {
+        try {
+          _ws?.sink.add(jsonEncode({'type': 'ping', 'ts': DateTime.now().millisecondsSinceEpoch}));
+        } catch (_) {}
+      });
+    } catch (e) {
+      wsConnected = false;
+      connectionError = '$e';
+      notifyListeners();
+      _scheduleReconnect();
+    }
+  }
+
+  void _scheduleReconnect() {
+    if (_disposed || _manualDisconnect || _profile == null) return;
+    if (_reconnectTimer?.isActive == true) return;
+    final secs = (_reconnectAttempt < 4) ? (1 << _reconnectAttempt) : 12;
+    _reconnectAttempt++;
+    _reconnectTimer = Timer(Duration(seconds: secs), () async {
+      await syncMessages();
+      _openWebSocket();
+    });
+  }
+
+  void _handleWsMessage(dynamic raw) {
+    if (raw is! String) return;
+    try {
+      final frame = jsonDecode(raw) as Map<String, dynamic>;
+      final type = (frame['type'] ?? '').toString().toLowerCase();
+      final data = frame['data'];
+      if (type == 'hello' && data is Map<String, dynamic>) {
+        wsConnected = true;
+        _reconnectAttempt = 0;
+        connectionError = null;
+        onebotConnected = data['onebot_connected'] == true;
+        final serverSeq = (data['latest_seq_id'] as num?)?.toInt() ?? 0;
+        if (serverSeq > latestSeqId) {
+          syncMessages();
+        }
+        notifyListeners();
+      } else if (type == 'status' && data is Map<String, dynamic>) {
+        onebotConnected = data['onebot_connected'] == true;
+        notifyListeners();
+      } else if (type == 'typing' && data is Map<String, dynamic>) {
+        final active = data['typing'] == true;
+        final ttl = (data['ttl_seconds'] as num?)?.toInt() ?? 6;
+        _setTyping(active, ttlSeconds: ttl);
+      } else if (type == 'message' && data is Map<String, dynamic>) {
+        final msg = ChatMessage.fromGatewayJson(data);
+        if (!msg.isUser) {
+          _setTyping(false);
+        }
+        _insertLocalMessage(msg, persist: true);
+        if (!msg.isUser && msg.seqId > lastReadSeqId) {
+          markRead(msg.seqId);
+        }
+        notifyListeners();
+      } else if (type == 'ack' && data is Map<String, dynamic>) {
+        final clientMsgId = data['client_msg_id']?.toString();
+        final seqId = (data['seq_id'] as num?)?.toInt() ?? 0;
+        final obId = (data['onebot_msg_id'] as num?)?.toInt() ?? 0;
+        if (clientMsgId != null && clientMsgId.isNotEmpty) {
+          final idx = _messages.indexWhere((m) => m.clientMsgId == clientMsgId);
+          if (idx != -1 && seqId > 0) {
+            final updated = _messages[idx].copyWith(
+              seqId: seqId,
+              onebotMsgId: obId,
+              sendStatus: MessageSendStatus.sent,
+            );
+            _replaceAt(idx, updated, persist: true);
+            notifyListeners();
+          }
+        }
+      } else if (type == 'poke' && data is Map<String, dynamic>) {
+        final sender = (data['sender_name'] ?? _profile?.botName ?? '夜绫').toString();
+        _pokeController.add('$sender 戳了戳你');
+        _insertLocalMessage(
+          ChatMessage(
+            seqId: 0,
+            onebotMsgId: 0,
+            direction: 'system',
+            senderUin: '0',
+            receiverUin: _profile?.userUin ?? '200000001',
+            senderName: '系统',
+            segments: [MessageSegment(type: 'text', text: '$sender 戳了戳你')],
+            plainText: '$sender 戳了戳你',
+            createdAt: DateTime.now().millisecondsSinceEpoch ~/ 1000,
+          ),
+          persist: false,
+        );
+        notifyListeners();
+      }
+    } catch (_) {}
+  }
+
+  void _setTyping(bool active, {int ttlSeconds = 6}) {
+    _typingTimer?.cancel();
+    isTyping = active;
+    if (active) {
+      _typingTimer = Timer(Duration(seconds: ttlSeconds), () {
+        isTyping = false;
+        notifyListeners();
+      });
+    }
+    notifyListeners();
+  }
+
+  Future<void> syncMessages() async {
+    final prof = _profile;
+    final client = _httpClient;
+    if (prof == null || client == null) return;
+    try {
+      var cursor = latestSeqId;
+      var hasMore = true;
+      var guard = 0;
+      while (hasMore && guard < 20) {
+        guard++;
+        final res = await client.get(
+          Uri.parse('${prof.httpBaseUrl}/api/v1/messages/sync?after_seq=$cursor&limit=200'),
+          headers: _authHeaders,
+        );
+        if (res.statusCode != 200) break;
+        final body = jsonDecode(res.body) as Map<String, dynamic>;
+        final rawList = body['messages'] as List<dynamic>? ?? const [];
+        final parsed = rawList.whereType<Map<String, dynamic>>().map(ChatMessage.fromGatewayJson).toList();
+        if (parsed.isNotEmpty) {
+          for (final msg in parsed) {
+            _insertLocalMessage(msg, persist: false);
+            if (msg.seqId > cursor) cursor = msg.seqId;
+          }
+          await store.upsertMessages(prof.id, parsed);
+        }
+        final serverLatest = (body['latest_seq_id'] as num?)?.toInt() ?? cursor;
+        if (serverLatest > latestSeqId) latestSeqId = serverLatest;
+        hasMore = body['has_more'] == true && parsed.isNotEmpty;
+      }
+      if (_messages.isNotEmpty && latestSeqId > lastReadSeqId) {
+        await markRead(latestSeqId);
+      }
+      notifyListeners();
+    } catch (e) {
+      connectionError = '$e';
+      notifyListeners();
+    }
+  }
+
+  Future<bool> loadOlderHistory() async {
+    final prof = _profile;
+    final client = _httpClient;
+    if (prof == null || client == null) return false;
+    final firstSeq = _messages.where((m) => m.seqId > 0).map((m) => m.seqId).fold<int?>(
+          null,
+          (prev, s) => prev == null || s < prev ? s : prev,
+        );
+    final url = firstSeq == null
+        ? '${prof.httpBaseUrl}/api/v1/messages/history?limit=50'
+        : '${prof.httpBaseUrl}/api/v1/messages/history?before_seq=$firstSeq&limit=50';
+    final res = await client.get(Uri.parse(url), headers: _authHeaders);
+    if (res.statusCode != 200) return false;
+    final body = jsonDecode(res.body) as Map<String, dynamic>;
+    final rawList = body['messages'] as List<dynamic>? ?? const [];
+    final parsed = rawList.whereType<Map<String, dynamic>>().map(ChatMessage.fromGatewayJson).toList();
+    if (parsed.isEmpty) return false;
+    for (final msg in parsed) {
+      _insertLocalMessage(msg, persist: false);
+    }
+    await store.upsertMessages(prof.id, parsed);
+    notifyListeners();
+    return true;
+  }
+
+  void _insertLocalMessage(ChatMessage msg, {required bool persist}) {
+    final prof = _profile;
+    if (msg.seqId > 0 && _seenSeqIds.contains(msg.seqId)) {
+      return;
+    }
+    if (msg.clientMsgId != null && msg.clientMsgId!.isNotEmpty) {
+      final existingIdx = _messages.indexWhere((m) => m.clientMsgId == msg.clientMsgId);
+      if (existingIdx != -1) {
+        _replaceAt(existingIdx, msg, persist: persist);
+        return;
+      }
+    }
+    if (msg.seqId > 0) {
+      _seenSeqIds.add(msg.seqId);
+      if (msg.seqId > latestSeqId) latestSeqId = msg.seqId;
+    }
+    if (msg.onebotMsgId > 0) {
+      _byOnebotId[msg.onebotMsgId] = msg;
+    }
+    _messages.add(msg);
+    _messages.sort((a, b) {
+      if (a.seqId > 0 && b.seqId > 0) return a.seqId.compareTo(b.seqId);
+      if (a.seqId > 0 && b.seqId == 0) return -1;
+      if (a.seqId == 0 && b.seqId > 0) return 1;
+      return a.createdAt.compareTo(b.createdAt);
+    });
+    if (persist && prof != null && msg.seqId > 0) {
+      store.upsertMessages(prof.id, [msg]);
+    }
+  }
+
+  void _replaceAt(int idx, ChatMessage updated, {required bool persist}) {
+    _messages[idx] = updated;
+    if (updated.seqId > 0) {
+      _seenSeqIds.add(updated.seqId);
+      if (updated.seqId > latestSeqId) latestSeqId = updated.seqId;
+    }
+    if (updated.onebotMsgId > 0) {
+      _byOnebotId[updated.onebotMsgId] = updated;
+    }
+    if (persist && _profile != null) {
+      store.upsertMessages(_profile!.id, [updated]);
+    }
+  }
+
+  Future<void> sendSegments(
+    List<MessageSegment> segments, {
+    int? replyToMsgId,
+    String? retryClientMsgId,
+  }) async {
+    final prof = _profile;
+    if (prof == null || segments.isEmpty) return;
+    _ensureHttpClient();
+
+    final cid = retryClientMsgId ?? _uuid.v4();
+    final plain = segments.where((s) => s.type == 'text').map((s) => s.text).join();
+    final optimistic = ChatMessage(
+      seqId: 0,
+      onebotMsgId: 0,
+      direction: 'user',
+      senderUin: prof.userUin,
+      receiverUin: prof.botUin,
+      senderName: prof.userName,
+      segments: segments,
+      plainText: plain,
+      replyToMsgId: replyToMsgId,
+      clientMsgId: cid,
+      createdAt: DateTime.now().millisecondsSinceEpoch ~/ 1000,
+      sendStatus: MessageSendStatus.sending,
+    );
+
+    final existingIdx = _messages.indexWhere((m) => m.clientMsgId == cid);
+    if (existingIdx != -1) {
+      _messages[existingIdx] = optimistic;
+    } else {
+      _messages.add(optimistic);
+    }
+    notifyListeners();
+
+    try {
+      final res = await _httpClient!.post(
+        Uri.parse('${prof.httpBaseUrl}/api/v1/messages/send'),
+        headers: {..._authHeaders, 'Content-Type': 'application/json'},
+        body: jsonEncode({
+          'segments': segments.map((e) => e.toJson()).toList(),
+          'reply_to_msg_id': replyToMsgId,
+          'client_msg_id': cid,
+        }),
+      );
+      if (res.statusCode != 200) {
+        throw Exception('HTTP ${res.statusCode}');
+      }
+      final body = jsonDecode(res.body) as Map<String, dynamic>;
+      final savedRaw = body['message'];
+      if (savedRaw is Map<String, dynamic>) {
+        final saved = ChatMessage.fromGatewayJson(savedRaw);
+        _insertLocalMessage(saved, persist: true);
+        notifyListeners();
+      }
+    } catch (e) {
+      final idx = _messages.indexWhere((m) => m.clientMsgId == cid);
+      if (idx != -1) {
+        _messages[idx] = _messages[idx].copyWith(sendStatus: MessageSendStatus.failed);
+        notifyListeners();
+      }
+    }
+  }
+
+  Future<MessageSegment?> uploadMediaFile(File file, {required String kind}) async {
+    final prof = _profile;
+    if (prof == null) return null;
+    _ensureHttpClient();
+    final req = http.MultipartRequest(
+      'POST',
+      Uri.parse('${prof.httpBaseUrl}/api/v1/media/upload?kind=$kind'),
+    );
+    req.headers.addAll(_authHeaders);
+    req.files.add(await http.MultipartFile.fromPath('file', file.path));
+    final streamed = await _httpClient!.send(req);
+    final res = await http.Response.fromStream(streamed);
+    if (res.statusCode != 200) return null;
+    final body = jsonDecode(res.body) as Map<String, dynamic>;
+    final meta = body['media'] as Map<String, dynamic>?;
+    if (meta == null) return null;
+    return MessageSegment.fromJson({'type': kind, ...meta});
+  }
+
+  Future<File?> getOrFetchMediaFile(MessageSegment seg) async {
+    final prof = _profile;
+    if (prof == null) return null;
+    _ensureHttpClient();
+
+    final urlParts = seg.url.split('/').where((e) => e.isNotEmpty).toList();
+    final mediaId = seg.mediaId.isNotEmpty
+        ? seg.mediaId
+        : (urlParts.isEmpty ? '' : urlParts.last);
+    if (mediaId.isEmpty) return null;
+
+    final ext = p.extension(seg.filename).isNotEmpty
+        ? p.extension(seg.filename)
+        : (seg.type == 'record' ? '.wav' : '.bin');
+    final targetFile = await store.mediaCacheFile(prof.id, mediaId, ext);
+    if (await targetFile.exists() && await targetFile.length() > 0) {
+      return targetFile;
+    }
+
+    final urlPath = seg.url.startsWith('http')
+        ? seg.url
+        : '${prof.httpBaseUrl}${seg.url.startsWith('/') ? seg.url : '/api/v1/media/$mediaId'}';
+    final res = await _httpClient!.get(Uri.parse(urlPath), headers: _authHeaders);
+    if (res.statusCode != 200 || res.bodyBytes.isEmpty) return null;
+    await targetFile.writeAsBytes(res.bodyBytes, flush: true);
+    return targetFile;
+  }
+
+  Future<bool> sendPoke() async {
+    final prof = _profile;
+    if (prof == null) return false;
+    _ensureHttpClient();
+    try {
+      final res = await _httpClient!.post(
+        Uri.parse('${prof.httpBaseUrl}/api/v1/messages/poke'),
+        headers: _authHeaders,
+      );
+      if (res.statusCode == 200) {
+        _insertLocalMessage(
+          ChatMessage(
+            seqId: 0,
+            onebotMsgId: 0,
+            direction: 'system',
+            senderUin: prof.userUin,
+            receiverUin: prof.botUin,
+            senderName: '系统',
+            segments: [MessageSegment(type: 'text', text: '你戳了戳 ${prof.botName}')],
+            plainText: '你戳了戳 ${prof.botName}',
+            createdAt: DateTime.now().millisecondsSinceEpoch ~/ 1000,
+          ),
+          persist: false,
+        );
+        notifyListeners();
+        return true;
+      }
+      return false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> markRead(int seqId) async {
+    final prof = _profile;
+    if (prof == null || seqId <= lastReadSeqId) return;
+    lastReadSeqId = seqId;
+    _ensureHttpClient();
+    try {
+      await _httpClient!.post(
+        Uri.parse('${prof.httpBaseUrl}/api/v1/messages/read'),
+        headers: {..._authHeaders, 'Content-Type': 'application/json'},
+        body: jsonEncode({'seq_id': seqId}),
+      );
+    } catch (_) {}
+  }
+
+  Future<Map<String, dynamic>?> fetchPairing() async {
+    final prof = _profile;
+    if (prof == null) return null;
+    _ensureHttpClient();
+    final res = await _httpClient!.get(
+      Uri.parse('${prof.httpBaseUrl}/api/v1/pairing'),
+      headers: _authHeaders,
+    );
+    if (res.statusCode != 200) return null;
+    return jsonDecode(res.body) as Map<String, dynamic>;
+  }
+
+  Future<Map<String, dynamic>> testPush() async {
+    final prof = _profile;
+    if (prof == null) return {'ok': false, 'detail': '未选择配置'};
+    _ensureHttpClient();
+    final res = await _httpClient!.post(
+      Uri.parse('${prof.httpBaseUrl}/api/v1/push/test'),
+      headers: _authHeaders,
+    );
+    return jsonDecode(res.body) as Map<String, dynamic>;
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    disconnect();
+    _pokeController.close();
+    super.dispose();
+  }
+}
