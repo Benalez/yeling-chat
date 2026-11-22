@@ -1,5 +1,5 @@
 name: yeling_chat
-description: 夜绫专属跨平台远程聊天客户端（支持 iOS / Android、TLS 指纹锁定、SakuraFrp 远程与一键配对）
+description: 夜绫专属跨平台聊天客户端（支持 iOS / Android / Windows 桌面端、TLS 指纹锁定、SakuraFrp 远程与一键配对）
 publish_to: "none"
 version: 0.2.0+1
 
@@ -15,6 +15,7 @@ dependencies:
   crypto: ^3.0.5
   shared_preferences: ^2.3.2
   sqflite: ^2.3.3
+  sqflite_common_ffi: ^2.4.0
   path: ^1.9.0
   path_provider: ^2.1.4
   image_picker: ^1.1.2

@@ -62,9 +62,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final active = widget.activeProfile;
     return Scaffold(
       appBar: AppBar(title: const Text('连接、朋友共享与推送设置')),
-      body: ListView(
-        padding: const EdgeInsets.all(16),
-        children: [
+      body: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 680),
+          child: ListView(
+            padding: const EdgeInsets.all(16),
+            children: [
           ListenableBuilder(
             listenable: widget.gateway,
             builder: (context, _) {
@@ -294,6 +297,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ),
           ),
         ],
+          ),
+        ),
       ),
     );
   }

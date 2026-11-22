@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 
@@ -121,52 +123,58 @@ class MessageBubble extends StatelessWidget {
                     Flexible(
                       child: GestureDetector(
                         onLongPress: onLongPress,
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-                          decoration: BoxDecoration(
-                            color: bubbleColor,
-                            borderRadius: BorderRadius.only(
-                              topLeft: const Radius.circular(16),
-                              topRight: const Radius.circular(16),
-                              bottomLeft: Radius.circular(isUser ? 16 : 4),
-                              bottomRight: Radius.circular(isUser ? 4 : 16),
-                            ),
-                            border: (!isUser && !isDark)
-                                ? Border.all(color: Colors.black12)
-                                : null,
+                        onSecondaryTap: onLongPress,
+                        child: ConstrainedBox(
+                          constraints: BoxConstraints(
+                            maxWidth: math.min(MediaQuery.sizeOf(context).width * 0.72, 540),
                           ),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              if (message.replyToMsgId != null)
-                                GestureDetector(
-                                  onTap: onQuoteTap,
-                                  child: Container(
-                                    margin: const EdgeInsets.only(bottom: 6),
-                                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
-                                    decoration: BoxDecoration(
-                                      color: Colors.black26,
-                                      borderRadius: BorderRadius.circular(8),
-                                      border: const Border(
-                                        left: BorderSide(color: YelingTheme.softCrimson, width: 3),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                            decoration: BoxDecoration(
+                              color: bubbleColor,
+                              borderRadius: BorderRadius.only(
+                                topLeft: const Radius.circular(16),
+                                topRight: const Radius.circular(16),
+                                bottomLeft: Radius.circular(isUser ? 16 : 4),
+                                bottomRight: Radius.circular(isUser ? 4 : 16),
+                              ),
+                              border: (!isUser && !isDark)
+                                  ? Border.all(color: Colors.black12)
+                                  : null,
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                if (message.replyToMsgId != null)
+                                  GestureDetector(
+                                    onTap: onQuoteTap,
+                                    child: Container(
+                                      margin: const EdgeInsets.only(bottom: 6),
+                                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+                                      decoration: BoxDecoration(
+                                        color: Colors.black26,
+                                        borderRadius: BorderRadius.circular(8),
+                                        border: const Border(
+                                          left: BorderSide(color: YelingTheme.softCrimson, width: 3),
+                                        ),
                                       ),
-                                    ),
-                                    child: Text(
-                                      quotedMessage != null
-                                          ? '回复 ${quotedMessage!.senderName}: ${quotedMessage!.quotePreview}'
-                                          : '回复消息 #${message.replyToMsgId}',
-                                      maxLines: 2,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(
-                                        fontSize: 12,
-                                        color: textColor.withOpacity(0.8),
+                                      child: Text(
+                                        quotedMessage != null
+                                            ? '回复 ${quotedMessage!.senderName}: ${quotedMessage!.quotePreview}'
+                                            : '回复消息 #${message.replyToMsgId}',
+                                        maxLines: 2,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontSize: 12,
+                                          color: textColor.withOpacity(0.8),
+                                        ),
                                       ),
                                     ),
                                   ),
-                                ),
-                              ..._buildSegments(context, textColor),
-                            ],
+                                ..._buildSegments(context, textColor),
+                              ],
+                            ),
                           ),
                         ),
                       ),

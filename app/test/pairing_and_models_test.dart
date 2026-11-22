@@ -1,10 +1,12 @@
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:yeling_chat/models/chat_message.dart';
 import 'package:yeling_chat/models/server_profile.dart';
+import 'package:yeling_chat/screens/chat_screen.dart';
 import 'package:yeling_chat/services/face_catalog.dart';
 import 'package:yeling_chat/widgets/yeling_avatar.dart';
 
@@ -91,5 +93,32 @@ void main() {
     expect(find.text('夜'), findsNothing);
     final avatar = tester.widget<CircleAvatar>(find.byType(CircleAvatar));
     expect(avatar.backgroundImage, isA<MemoryImage>());
+  });
+
+  test('Desktop Enter helper respects Shift+Enter and IME composition', () {
+    const downEnter = KeyDownEvent(
+      physicalKey: PhysicalKeyboardKey.enter,
+      logicalKey: LogicalKeyboardKey.enter,
+      timeStamp: Duration.zero,
+    );
+    const plainValue = TextEditingValue(text: '你好');
+    const composingValue = TextEditingValue(
+      text: 'nihao',
+      selection: TextSelection.collapsed(offset: 5),
+      composing: TextRange(start: 0, end: 5),
+    );
+
+    expect(
+      shouldSubmitDesktopEnter(downEnter, plainValue, isShiftPressed: false),
+      isTrue,
+    );
+    expect(
+      shouldSubmitDesktopEnter(downEnter, plainValue, isShiftPressed: true),
+      isFalse,
+    );
+    expect(
+      shouldSubmitDesktopEnter(downEnter, composingValue, isShiftPressed: false),
+      isFalse,
+    );
   });
 }

@@ -1,10 +1,13 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite/sqflite.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart'
+    show databaseFactoryFfi, sqfliteFfiInit;
 
 import '../models/chat_message.dart';
 import '../models/server_profile.dart';
@@ -20,8 +23,19 @@ class LocalStore {
   final Directory _docsDir;
 
   static Future<LocalStore> open() async {
+    if (!kIsWeb && (Platform.isWindows || Platform.isLinux)) {
+      sqfliteFfiInit();
+      databaseFactory = databaseFactoryFfi;
+    }
     final prefs = await SharedPreferences.getInstance();
-    final dbRoot = await getDatabasesPath();
+    final String dbRoot;
+    if (!kIsWeb && (Platform.isWindows || Platform.isLinux)) {
+      final supportDir = await getApplicationSupportDirectory();
+      await supportDir.create(recursive: true);
+      dbRoot = supportDir.path;
+    } else {
+      dbRoot = await getDatabasesPath();
+    }
     final dbPath = p.join(dbRoot, 'yeling_chat_cache.db');
     final db = await openDatabase(
       dbPath,

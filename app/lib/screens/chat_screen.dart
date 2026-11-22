@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
@@ -40,11 +41,45 @@ class ChatScreen extends StatefulWidget {
   State<ChatScreen> createState() => _ChatScreenState();
 }
 
+/// Returns true when a desktop key event should submit a chat message
+/// rather than inserting a newline or confirming an IME composition.
+bool shouldSubmitDesktopEnter(
+  KeyEvent event,
+  TextEditingValue value, {
+  required bool isShiftPressed,
+}) {
+  if (event is! KeyDownEvent) return false;
+  if (event.logicalKey != LogicalKeyboardKey.enter &&
+      event.logicalKey != LogicalKeyboardKey.numpadEnter) {
+    return false;
+  }
+  if (isShiftPressed) return false;
+  if (value.isComposingRangeValid) return false;
+  return true;
+}
+
 class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   final TextEditingController _inputCtrl = TextEditingController();
+  late final FocusNode _inputFocusNode = FocusNode(onKeyEvent: _handleComposerKeyEvent);
   final ScrollController _scrollCtrl = ScrollController();
   final ImagePicker _imagePicker = ImagePicker();
   final AudioRecorder _recorder = AudioRecorder();
+
+  bool get _isDesktop =>
+      !kIsWeb && (Platform.isWindows || Platform.isLinux || Platform.isMacOS);
+
+  KeyEventResult _handleComposerKeyEvent(FocusNode node, KeyEvent event) {
+    if (!_isDesktop) return KeyEventResult.ignored;
+    if (shouldSubmitDesktopEnter(
+      event,
+      _inputCtrl.value,
+      isShiftPressed: HardwareKeyboard.instance.isShiftPressed,
+    )) {
+      _sendText();
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
 
   StreamSubscription<String>? _pokeSub;
   int _lastMsgCount = 0;
@@ -81,6 +116,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     widget.gateway.removeListener(_onGatewayUpdate);
     _pokeSub?.cancel();
     _inputCtrl.dispose();
+    _inputFocusNode.dispose();
     _scrollCtrl.dispose();
     _recorder.dispose();
     super.dispose();
@@ -198,32 +234,40 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _toggleRecording() async {
-    if (_recording) {
-      final path = await _recorder.stop();
-      setState(() => _recording = false);
-      final target = path ?? _recordingPath;
-      if (target != null && File(target).existsSync()) {
-        await _uploadAndSend(File(target), kind: 'record');
+    try {
+      if (_recording) {
+        final path = await _recorder.stop();
+        if (mounted) setState(() => _recording = false);
+        final target = path ?? _recordingPath;
+        if (target != null && File(target).existsSync()) {
+          await _uploadAndSend(File(target), kind: 'record');
+        }
+        return;
       }
-      return;
-    }
 
-    final ok = await _recorder.hasPermission();
-    if (!ok) {
+      final ok = await _recorder.hasPermission();
+      if (!ok) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('请授予麦克风权限后再发送语音')),
+        );
+        return;
+      }
+      final tmpDir = await getTemporaryDirectory();
+      final outPath = p.join(tmpDir.path, 'voice_${DateTime.now().millisecondsSinceEpoch}.wav');
+      await _recorder.start(const RecordConfig(encoder: AudioEncoder.wav), path: outPath);
       if (!mounted) return;
+      setState(() {
+        _recording = true;
+        _recordingPath = outPath;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _recording = false);
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('请授予麦克风权限后再发送语音')),
+        SnackBar(content: Text('录音不可用或未检测到麦克风：$e')),
       );
-      return;
     }
-    final tmpDir = await getTemporaryDirectory();
-    final outPath = p.join(tmpDir.path, 'voice_${DateTime.now().millisecondsSinceEpoch}.wav');
-    await _recorder.start(const RecordConfig(encoder: AudioEncoder.wav), path: outPath);
-    if (!mounted) return;
-    setState(() {
-      _recording = true;
-      _recordingPath = outPath;
-    });
   }
 
   Future<void> _triggerPoke() async {
@@ -380,8 +424,11 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
           ),
         ],
       ),
-      body: Column(
-        children: [
+      body: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 880),
+          child: Column(
+            children: [
           Expanded(
             child: msgs.isEmpty
                 ? Center(
@@ -467,7 +514,9 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
           _buildComposer(),
           if (_showFaceDrawer) _buildFaceDrawer(),
           if (_showToolsDrawer) _buildToolsDrawer(),
-        ],
+            ],
+          ),
+        ),
       ),
     );
   }
@@ -505,12 +554,15 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                     )
                   : TextField(
                       controller: _inputCtrl,
+                      focusNode: _inputFocusNode,
                       minLines: 1,
                       maxLines: 4,
-                      textInputAction: TextInputAction.send,
-                      onSubmitted: (_) => _sendText(),
+                      textInputAction: _isDesktop ? TextInputAction.newline : TextInputAction.send,
+                      onSubmitted: _isDesktop ? null : (_) => _sendText(),
                       decoration: InputDecoration(
-                        hintText: '跟 ${widget.activeProfile.botName} 说点什么…',
+                        hintText: _isDesktop
+                            ? '跟 ${widget.activeProfile.botName} 说点什么… (Enter 发送 / Shift+Enter 换行)'
+                            : '跟 ${widget.activeProfile.botName} 说点什么…',
                         isDense: true,
                         contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
                         border: OutlineInputBorder(
@@ -583,7 +635,8 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   Widget _buildToolsDrawer() {
     final actions = <({IconData icon, String label, VoidCallback onTap})>[
       (icon: Icons.photo_library_outlined, label: '发图片', onTap: () => _pickAndSendImage(ImageSource.gallery)),
-      (icon: Icons.camera_alt_outlined, label: '拍一张', onTap: () => _pickAndSendImage(ImageSource.camera)),
+      if (!kIsWeb && (Platform.isAndroid || Platform.isIOS))
+        (icon: Icons.camera_alt_outlined, label: '拍一张', onTap: () => _pickAndSendImage(ImageSource.camera)),
       (icon: Icons.attach_file, label: '传文件', onTap: _pickAndSendFile),
       (icon: Icons.touch_app_outlined, label: '戳一戳', onTap: _triggerPoke),
       (icon: Icons.today_outlined, label: '今天课表', onTap: () => _sendText('/课表 今天')),

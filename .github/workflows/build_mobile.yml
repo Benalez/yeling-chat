@@ -1,4 +1,4 @@
-name: Build Yeling Chat Mobile Apps
+name: Build Yeling Chat Apps
 
 on:
   push:
@@ -196,3 +196,55 @@ jobs:
         with:
           name: YelingChat-iOS-unsigned-IPA
           path: app/build/ios/iphoneos/YelingChat-iOS-unsigned.ipa
+
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: "stable"
+      - name: Generate Windows runner & configure desktop window
+        working-directory: app
+        shell: pwsh
+        run: |
+          flutter create --org com.yeling --project-name yeling_chat --platforms=windows .
+          Remove-Item -Force -ErrorAction SilentlyContinue test/widget_test.dart
+          $cmake = "windows/CMakeLists.txt"
+          if (Test-Path $cmake) {
+            $txt = Get-Content $cmake -Raw -Encoding UTF8
+            $txt = $txt -replace 'cmake_minimum_required\(VERSION 3\.[0-9]+\)', 'cmake_minimum_required(VERSION 3.15)'
+            if ($txt -notmatch 'CMP0091') {
+              $txt = ([regex]'project\(').Replace($txt, "if(POLICY CMP0091)`n  cmake_policy(SET CMP0091 NEW)`nendif()`nproject(", 1)
+            }
+            Set-Content $cmake $txt -Encoding UTF8
+          }
+          $mainCpp = "windows/runner/main.cpp"
+          if (Test-Path $mainCpp) {
+            $txt = Get-Content $mainCpp -Raw -Encoding UTF8
+            $txt = $txt.Replace('L"yeling_chat"', 'L"\u591c\u7eeb Yeling Chat"')
+            $txt = $txt.Replace('Win32Window::Size size(1280, 720);', 'Win32Window::Size size(860, 760);')
+            Set-Content $mainCpp $txt -Encoding UTF8
+          }
+      - name: Analyze, Test & Build Windows Release
+        working-directory: app
+        shell: pwsh
+        run: |
+          flutter pub get
+          flutter analyze --no-fatal-infos
+          flutter test
+          flutter build windows --release
+      - name: Verify Windows Release bundle
+        working-directory: app
+        shell: pwsh
+        run: |
+          $rel = "build/windows/x64/runner/Release"
+          if (-not (Test-Path "$rel/yeling_chat.exe")) {
+            throw "Missing yeling_chat.exe in $rel"
+          }
+          Get-ChildItem $rel
+      - name: Upload Windows Desktop Client
+        uses: actions/upload-artifact@v4
+        with:
+          name: YelingChat-Windows-x64
+          path: app/build/windows/x64/runner/Release/

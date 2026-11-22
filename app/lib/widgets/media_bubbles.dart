@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../models/chat_message.dart';
 import '../services/gateway_client.dart';
@@ -42,26 +43,34 @@ class _PinnedImageBubbleState extends State<PinnedImageBubble> {
   void _openFullScreen(File file) {
     showDialog<void>(
       context: context,
-      builder: (ctx) => Dialog.fullscreen(
-        backgroundColor: Colors.black,
-        child: Stack(
-          children: [
-            Center(
-              child: InteractiveViewer(
-                minScale: 0.6,
-                maxScale: 4.0,
-                child: Image.file(file),
-              ),
+      builder: (ctx) => CallbackShortcuts(
+        bindings: {
+          const SingleActivator(LogicalKeyboardKey.escape): () => Navigator.of(ctx).pop(),
+        },
+        child: Focus(
+          autofocus: true,
+          child: Dialog.fullscreen(
+            backgroundColor: Colors.black,
+            child: Stack(
+              children: [
+                Center(
+                  child: InteractiveViewer(
+                    minScale: 0.6,
+                    maxScale: 4.0,
+                    child: Image.file(file),
+                  ),
+                ),
+                Positioned(
+                  top: 24,
+                  right: 16,
+                  child: IconButton.filledTonal(
+                    onPressed: () => Navigator.of(ctx).pop(),
+                    icon: const Icon(Icons.close),
+                  ),
+                ),
+              ],
             ),
-            Positioned(
-              top: 40,
-              right: 16,
-              child: IconButton.filledTonal(
-                onPressed: () => Navigator.of(ctx).pop(),
-                icon: const Icon(Icons.close),
-              ),
-            ),
-          ],
+          ),
         ),
       ),
     );
@@ -191,6 +200,12 @@ class _VoiceBubbleState extends State<VoiceBubble> {
         return;
       }
       await _player.play(DeviceFileSource(file.path));
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('语音播放失败：$e')),
+        );
+      }
     } finally {
       if (mounted) setState(() => _loading = false);
     }

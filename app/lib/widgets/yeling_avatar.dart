@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 
 import '../services/gateway_client.dart';
@@ -124,20 +125,28 @@ Future<void> showBotAvatarSheet(
                 if (bytes == null || !context.mounted) return;
                 showDialog<void>(
                   context: context,
-                  builder: (dctx) => Dialog.fullscreen(
-                    backgroundColor: Colors.black,
-                    child: Stack(
-                      children: [
-                        Center(child: InteractiveViewer(child: Image.memory(bytes))),
-                        Positioned(
-                          top: 40,
-                          right: 16,
-                          child: IconButton.filledTonal(
-                            onPressed: () => Navigator.of(dctx).pop(),
-                            icon: const Icon(Icons.close),
-                          ),
+                  builder: (dctx) => CallbackShortcuts(
+                    bindings: {
+                      const SingleActivator(LogicalKeyboardKey.escape): () => Navigator.of(dctx).pop(),
+                    },
+                    child: Focus(
+                      autofocus: true,
+                      child: Dialog.fullscreen(
+                        backgroundColor: Colors.black,
+                        child: Stack(
+                          children: [
+                            Center(child: InteractiveViewer(child: Image.memory(bytes))),
+                            Positioned(
+                              top: 24,
+                              right: 16,
+                              child: IconButton.filledTonal(
+                                onPressed: () => Navigator.of(dctx).pop(),
+                                icon: const Icon(Icons.close),
+                              ),
+                            ),
+                          ],
                         ),
-                      ],
+                      ),
                     ),
                   ),
                 );

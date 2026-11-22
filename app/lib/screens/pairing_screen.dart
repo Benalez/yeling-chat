@@ -1,3 +1,6 @@
+import 'dart:io';
+
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
@@ -87,7 +90,25 @@ class _PairingScreenState extends State<PairingScreen> {
     _applyRawPairing(text);
   }
 
+  bool get _supportsCameraScanner =>
+      !kIsWeb && (Platform.isAndroid || Platform.isIOS || Platform.isMacOS);
+
+  void _fillLocalGatewayUrl() {
+    setState(() {
+      _httpCtrl.text = 'https://127.0.0.1:8765';
+      final curName = _nameCtrl.text.trim();
+      if (curName.isEmpty || curName.contains('SakuraFrp')) {
+        _nameCtrl.text = '本机网关测试';
+      }
+      _probe = null;
+    });
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('已切换为本机测试地址 https://127.0.0.1:8765（可配合同一套 Token/指纹）')),
+    );
+  }
+
   Future<void> _scanQr() async {
+    if (!_supportsCameraScanner) return;
     final raw = await Navigator.of(context).push<String>(
       MaterialPageRoute(builder: (_) => const _QrScannerPage()),
     );
@@ -153,51 +174,60 @@ class _PairingScreenState extends State<PairingScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(title: Text(widget.initialProfile == null ? '配置网关连接' : '编辑连接档案')),
-      body: ListView(
-        padding: const EdgeInsets.all(16),
-        children: [
-          Card(
-            child: Padding(
-              padding: const EdgeInsets.all(14),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text(
-                    '朋友 / 换机一键配置',
-                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
-                  ),
-                  const SizedBox(height: 6),
-                  Text(
-                    '直接粘贴电脑网关终端打印的 yeling://pair?... 配对串，或扫码导入，无需手敲指纹和 Token。',
-                    style: TextStyle(
-                      fontSize: 13,
-                      color: Theme.of(context).colorScheme.onSurface.withOpacity(0.75),
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  Row(
+      body: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 640),
+          child: ListView(
+            padding: const EdgeInsets.all(16),
+            children: [
+              Card(
+                child: Padding(
+                  padding: const EdgeInsets.all(14),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Expanded(
-                        child: FilledButton.icon(
-                          onPressed: _pasteFromClipboard,
-                          icon: const Icon(Icons.content_paste),
-                          label: const Text('一键粘贴配对串'),
+                      const Text(
+                        '朋友 / 换机 / 电脑端一键配置',
+                        style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        '直接粘贴电脑网关终端打印的 yeling://pair?... 配对串，或扫码导入，无需手敲指纹和 Token。',
+                        style: TextStyle(
+                          fontSize: 13,
+                          color: Theme.of(context).colorScheme.onSurface.withOpacity(0.75),
                         ),
                       ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: OutlinedButton.icon(
-                          onPressed: _scanQr,
-                          icon: const Icon(Icons.qr_code_scanner),
-                          label: const Text('扫码导入'),
-                        ),
+                      const SizedBox(height: 12),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: FilledButton.icon(
+                              onPressed: _pasteFromClipboard,
+                              icon: const Icon(Icons.content_paste),
+                              label: const Text('一键粘贴配对串'),
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: _supportsCameraScanner
+                                ? OutlinedButton.icon(
+                                    onPressed: _scanQr,
+                                    icon: const Icon(Icons.qr_code_scanner),
+                                    label: const Text('扫码导入'),
+                                  )
+                                : OutlinedButton.icon(
+                                    onPressed: _fillLocalGatewayUrl,
+                                    icon: const Icon(Icons.computer),
+                                    label: const Text('填本机测试地址'),
+                                  ),
+                          ),
+                        ],
                       ),
                     ],
                   ),
-                ],
+                ),
               ),
-            ),
-          ),
           const SizedBox(height: 14),
           TextField(
             controller: _nameCtrl,
@@ -284,6 +314,8 @@ class _PairingScreenState extends State<PairingScreen> {
             ],
           ),
         ],
+          ),
+        ),
       ),
     );
   }
