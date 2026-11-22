@@ -16,7 +16,6 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import (
-    Body,
     Depends,
     FastAPI,
     File,
@@ -419,6 +418,109 @@ def _extract_health_auto_export_payload(raw_body: dict[str, Any]) -> dict[str, A
     return parsed
 
 
+def _extract_generic_health_payload(raw_any: Any) -> dict[str, Any]:
+    """Normalize dict, list, or nested exporter payloads (e.g., Health Export) into HealthReportRequest fields."""
+    if isinstance(raw_any, list):
+        dicts = [item for item in raw_any if isinstance(item, dict)]
+        if not dicts:
+            return {}
+        dicts.sort(key=lambda item: str(item.get("date") or item.get("recorded_at") or ""))
+        raw_any = dicts[-1]
+
+    if not isinstance(raw_any, dict):
+        return {}
+
+    data_block = raw_any.get("data")
+    if isinstance(data_block, dict) and isinstance(data_block.get("metrics"), list):
+        return _extract_health_auto_export_payload(raw_any)
+
+    candidate = dict(raw_any)
+    for wrapper_key in ("payload", "summary", "metrics", "health"):
+        nested = candidate.get(wrapper_key)
+        if isinstance(nested, dict):
+            candidate = {**nested, **{k: v for k, v in candidate.items() if k != wrapper_key}}
+    for list_key in ("days", "records", "entries", "data"):
+        seq = candidate.get(list_key)
+        if isinstance(seq, list):
+            dicts = [item for item in seq if isinstance(item, dict)]
+            if dicts:
+                dicts.sort(key=lambda item: str(item.get("date") or item.get("recorded_at") or ""))
+                candidate = {**candidate, **dicts[-1]}
+
+    if isinstance(candidate.get("metrics"), list):
+        return _extract_health_auto_export_payload({"data": {"metrics": candidate["metrics"]}, **{k: v for k, v in candidate.items() if k != "metrics"}})
+
+    def _norm_key(k: str) -> str:
+        return re.sub(r"[^a-z0-9\u4e00-\u9fff]", "", k.strip().lower())
+
+    flat: dict[str, Any] = {}
+    date_keys = {"recordedat", "date", "timestamp", "time", "day", "updatedat"}
+    key_map = {
+        "steps": "steps",
+        "stepcount": "steps",
+        "步数": "steps",
+        "sleephours": "sleep_hours",
+        "sleepminutes": "sleep_minutes",
+        "sleepseconds": "sleep_seconds",
+        "totalsleep": "sleep_hours",
+        "asleep": "sleep_hours",
+        "asleephours": "sleep_hours",
+        "sleep": "sleep_hours",
+        "sleepanalysis": "sleep_hours",
+        "睡眠": "sleep_hours",
+        "睡眠时长": "sleep_hours",
+        "restingbpm": "resting_bpm",
+        "restingheartrate": "resting_bpm",
+        "静息心率": "resting_bpm",
+        "heartbpm": "heart_bpm",
+        "latestbpm": "latest_bpm",
+        "heartrate": "latest_bpm",
+        "bpm": "latest_bpm",
+        "心率": "latest_bpm",
+        "activeenergykcal": "active_energy_kcal",
+        "activeenergy": "active_energy_kcal",
+        "activeenergyburned": "active_energy_kcal",
+        "calories": "active_energy_kcal",
+        "活动能量": "active_energy_kcal",
+        "bloodoxygen": "blood_oxygen",
+        "bloodoxygensaturation": "blood_oxygen",
+        "oxygensaturation": "blood_oxygen",
+        "spo2": "blood_oxygen",
+        "血氧": "blood_oxygen",
+        "血氧饱和度": "blood_oxygen",
+    }
+
+    for k, v in candidate.items():
+        if not isinstance(k, str):
+            continue
+        nk = _norm_key(k)
+        if k == "source" and isinstance(v, str) and v.strip():
+            flat["source"] = v.strip()
+        elif nk in date_keys and isinstance(v, str) and v.strip() and "recorded_at" not in flat:
+            flat["recorded_at"] = v.strip()
+        elif nk in key_map:
+            target = key_map[nk]
+            if isinstance(v, dict):
+                val = (
+                    v.get("totalSleep")
+                    or v.get("asleep_hours")
+                    or v.get("asleep")
+                    or v.get("hours")
+                    or v.get("qty")
+                    or v.get("Avg")
+                    or v.get("avg")
+                    or v.get("value")
+                )
+            elif isinstance(v, list) and v:
+                last_item = v[-1]
+                val = last_item.get("qty") or last_item.get("value") or last_item.get("Avg") if isinstance(last_item, dict) else last_item
+            else:
+                val = v
+            if val is not None and target not in flat:
+                flat[target] = val
+    return flat
+
+
 def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f".{path.name}.tmp")
@@ -641,14 +743,68 @@ def create_app(
     @app.post("/api/v1/health/report")
     @app.post("/api/v1/health/webhook")
     async def report_health(
-        raw_body: dict[str, Any] = Body(...),
+        request: Request,
         _: str = Depends(require_token),
     ) -> dict[str, Any]:
-        normalized_body = _extract_health_auto_export_payload(raw_body)
+        raw_any: Any = {}
+        ctype = (request.headers.get("content-type") or "").lower()
+        if "multipart/form-data" in ctype or "application/x-www-form-urlencoded" in ctype:
+            form = await request.form()
+            for val in form.values():
+                if hasattr(val, "read"):
+                    blob = await val.read()
+                    try:
+                        raw_any = json.loads(blob.decode("utf-8-sig"))
+                        break
+                    except Exception:  # noqa: BLE001
+                        continue
+                elif isinstance(val, str) and val.strip().startswith(("{", "[")):
+                    try:
+                        raw_any = json.loads(val)
+                        break
+                    except Exception:  # noqa: BLE001
+                        continue
+            if not raw_any:
+                raw_any = {k: str(v) for k, v in form.items() if isinstance(v, str)}
+        else:
+            raw_bytes = await request.body()
+            if raw_bytes:
+                try:
+                    raw_any = json.loads(raw_bytes.decode("utf-8-sig"))
+                except Exception as exc:  # noqa: BLE001
+                    raise HTTPException(status_code=400, detail=f"Invalid JSON payload: {exc}") from exc
+
+        try:
+            debug_snapshot = json.dumps(raw_any, ensure_ascii=False)[:65536]
+            (Path(config.gateway.data_dir) / "last_health_webhook.json").write_text(
+                debug_snapshot, encoding="utf-8"
+            )
+        except Exception:  # noqa: BLE001
+            pass
+
+        normalized_body = _extract_generic_health_payload(raw_any)
         try:
             payload = HealthReportRequest.model_validate(normalized_body)
         except ValidationError as exc:
             raise HTTPException(status_code=422, detail=exc.errors()) from exc
+
+        if not any(
+            getattr(payload, f) is not None
+            for f in (
+                "steps",
+                "sleep_hours",
+                "sleep_minutes",
+                "sleep_seconds",
+                "resting_bpm",
+                "heart_bpm",
+                "latest_bpm",
+                "active_energy_kcal",
+                "blood_oxygen",
+            )
+        ):
+            logger.info("Received empty/test health webhook ping without metric fields")
+            return {"ok": True, "health": None, "test_ping": True}
+
         try:
             recorded_dt = _parse_local_datetime(payload.recorded_at)
         except ValueError as exc:

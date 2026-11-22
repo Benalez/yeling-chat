@@ -290,6 +290,32 @@ def test_health_report_normalization_merge_and_mirror(tmp_path: Path) -> None:
         assert cert_res.status_code == 200
         assert b"BEGIN CERTIFICATE" in cert_res.content
 
+        # Generic list / camelCase / empty ping payloads (e.g. Health Export Webhook)
+        generic = client.post(
+            "/api/v1/health/webhook?token=secret-test-token",
+            json=[
+                {
+                    "date": "2026-11-26",
+                    "stepCount": 6100,
+                    "sleep": {"hours": 7.5},
+                    "restingHeartRate": 61,
+                    "heartRate": 79,
+                    "bloodOxygen": 99,
+                }
+            ],
+        )
+        assert generic.status_code == 200
+        g_data = generic.json()["health"]
+        assert g_data["steps"] == 6100
+        assert g_data["sleep_hours"] == 7.5
+        assert g_data["resting_bpm"] == 61.0
+        assert g_data["latest_bpm"] == 79.0
+        assert g_data["blood_oxygen"] == 99.0
+
+        ping_res = client.post("/api/v1/health/webhook?token=secret-test-token", json={"event": "ping"})
+        assert ping_res.status_code == 200
+        assert ping_res.json()["test_ping"] is True
+
 
 def test_security_hardening_debug_health_ws_header_and_rate_limit(tmp_path: Path) -> None:
     cfg = _build_cfg(tmp_path)
