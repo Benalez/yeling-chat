@@ -143,3 +143,105 @@ async def test_forward_node_unpacking_and_file_name_preservation(tmp_path: Path)
         assert len(synced) == 1
         assert "第一段长消息" in synced[0].plain_text
         assert "第二段长消息" in synced[0].plain_text
+
+
+def test_health_report_normalization_merge_and_mirror(tmp_path: Path) -> None:
+    mirror_dir = tmp_path / "icloud"
+    mirror_dir.mkdir(parents=True, exist_ok=True)
+    mirror_file = mirror_dir / "health.json"
+    cfg = _build_cfg(tmp_path)
+    cfg.gateway.health_mirror_file = str(mirror_file)
+    app = create_app(cfg)
+    headers = {"Authorization": "Bearer secret-test-token"}
+
+    with TestClient(app) as client:
+        empty = client.get("/api/v1/health/report", headers=headers)
+        assert empty.status_code == 200
+        assert empty.json()["health"] is None
+
+        morning = client.post(
+            "/api/v1/health/report",
+            headers=headers,
+            json={
+                "recorded_at": "2026-11-22T08:30:00+08:00",
+                "sleep_hours": 25920,
+                "resting_bpm": 62.5,
+                "steps": "",
+            },
+        )
+        assert morning.status_code == 200
+        m_health = morning.json()["health"]
+        assert m_health["sleep_hours"] == 7.2
+        assert m_health["resting_bpm"] == 62.5
+        assert "steps" not in m_health
+        assert mirror_file.is_file()
+
+        afternoon = client.post(
+            "/api/v1/health/report",
+            headers=headers,
+            json={
+                "recorded_at": "2026-11-22T15:00:00+08:00",
+                "steps": 5400,
+                "latest_bpm": 104,
+            },
+        )
+        assert afternoon.status_code == 200
+        a_health = afternoon.json()["health"]
+        assert a_health["steps"] == 5400
+        assert a_health["latest_bpm"] == 104.0
+        assert a_health["sleep_hours"] == 7.2
+        assert a_health["resting_bpm"] == 62.5
+
+        next_day = client.post(
+            "/api/v1/health/report",
+            headers=headers,
+            json={
+                "recorded_at": "2026-11-23T01:00:00+08:00",
+                "latest_bpm": 68,
+            },
+        )
+        assert next_day.status_code == 200
+        n_health = next_day.json()["health"]
+        assert n_health["latest_bpm"] == 68.0
+        assert "sleep_hours" not in n_health
+        assert "steps" not in n_health
+
+        latest = client.get("/api/v1/health/report", headers=headers)
+        assert latest.status_code == 200
+        assert latest.json()["health"] == n_health
+
+
+def test_security_hardening_debug_health_ws_header_and_rate_limit(tmp_path: Path) -> None:
+    cfg = _build_cfg(tmp_path)
+    app = create_app(cfg)
+    headers = {"Authorization": "Bearer secret-test-token"}
+
+    with TestClient(app) as client:
+        health_res = client.get("/api/v1/health")
+        assert health_res.status_code == 200
+        assert health_res.json() == {"ok": True, "onebot_connected": False}
+
+        public_debug = client.get("/debug", headers={"Host": "frp-cup.com:56670"})
+        assert public_debug.status_code == 404
+
+        local_debug = client.get("/debug")
+        assert local_debug.status_code == 200
+
+        with client.websocket_connect("/ws", headers=headers) as ws:
+            hello = ws.receive_json()
+            assert hello["type"] == "hello"
+
+        for _ in range(10):
+            bad = client.get("/api/v1/profile", headers={"Authorization": "Bearer wrong-token"})
+            assert bad.status_code == 401
+
+        locked = client.get("/api/v1/profile", headers=headers)
+        assert locked.status_code == 429
+        assert int(locked.headers["Retry-After"]) >= 1
+
+    pub_cfg = _build_cfg(tmp_path / "pub")
+    pub_cfg.gateway.allow_public_debug = True
+    pub_app = create_app(pub_cfg)
+    with TestClient(pub_app) as pub_client:
+        allowed_debug = pub_client.get("/debug", headers={"Host": "frp-cup.com:56670"})
+        assert allowed_debug.status_code == 200

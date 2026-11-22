@@ -26,6 +26,8 @@ class GatewayServerConfig:
     tls_enabled: bool = True
     extra_sans: list[str] = field(default_factory=lambda: ["127.0.0.1", "localhost"])
     data_dir: str = "gateway_data"
+    allow_public_debug: bool = False
+    health_mirror_file: str = ""
 
 
 @dataclass
@@ -95,6 +97,8 @@ class GatewayConfig:
                 tls_enabled=bool(g_raw.get("tls_enabled", True)),
                 extra_sans=list(g_raw.get("extra_sans", ["127.0.0.1", "localhost"])),
                 data_dir=str(g_raw.get("data_dir", "gateway_data")),
+                allow_public_debug=bool(g_raw.get("allow_public_debug", False)),
+                health_mirror_file=str(g_raw.get("health_mirror_file", "")),
             ),
             onebot=OneBotConfig(
                 ws_url=str(o_raw.get("ws_url", "ws://127.0.0.1:6199/ws")),

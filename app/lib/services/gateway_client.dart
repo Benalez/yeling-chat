@@ -210,11 +210,10 @@ class GatewayClient extends ChangeNotifier {
     _ensureHttpClient();
 
     try {
-      final wsUri = Uri.parse(prof.wsUrl).replace(
-        queryParameters: {'token': prof.accessToken},
-      );
+      final wsUri = Uri.parse(prof.wsUrl);
       _ws = IOWebSocketChannel.connect(
         wsUri,
+        headers: _authHeaders,
         customClient: _rawClient,
         pingInterval: const Duration(seconds: 20),
       );

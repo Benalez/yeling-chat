@@ -3,8 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+from collections import deque
+from datetime import datetime
+import json
 import logging
+import math
 import secrets
+import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
@@ -22,7 +27,7 @@ from fastapi import (
     WebSocketDisconnect,
 )
 from fastapi.responses import FileResponse, HTMLResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from .config import GatewayConfig, build_pairing_payload
 from .onebot_bridge import OneBotBridge
@@ -33,6 +38,18 @@ logger = logging.getLogger("yeling_gateway.api")
 
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024
 STATIC_DIR = Path(__file__).resolve().parent / "static"
+AUTH_FAIL_WINDOW_SECONDS = 60.0
+AUTH_FAIL_MAX_ATTEMPTS = 10
+AUTH_FAIL_BLOCK_SECONDS = 120.0
+HEALTH_CARRY_OVER_FIELDS = (
+    "steps",
+    "sleep_hours",
+    "resting_bpm",
+    "heart_bpm",
+    "latest_bpm",
+    "active_energy_kcal",
+    "blood_oxygen",
+)
 
 
 class SendMessageRequest(BaseModel):
@@ -44,6 +61,95 @@ class SendMessageRequest(BaseModel):
 
 class MarkReadRequest(BaseModel):
     seq_id: int = Field(..., ge=0)
+
+
+def _coerce_optional_number(value: Any) -> float | None:
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        raise ValueError("Boolean value is not valid for numeric health metrics")
+    if isinstance(value, (int, float)):
+        num = float(value)
+    elif isinstance(value, str):
+        text = value.strip()
+        if not text or text.lower() in {"none", "null", "n/a", "--"}:
+            return None
+        num = float(text)
+    else:
+        raise ValueError(f"Unsupported numeric value: {value!r}")
+    if not math.isfinite(num):
+        raise ValueError("Health metric must be finite")
+    return num
+
+
+class HealthReportRequest(BaseModel):
+    recorded_at: str | None = None
+    steps: float | None = Field(default=None, ge=0, le=500000)
+    sleep_hours: float | None = Field(default=None, ge=0, le=864000)
+    sleep_minutes: float | None = Field(default=None, ge=0, le=14400)
+    sleep_seconds: float | None = Field(default=None, ge=0, le=864000)
+    resting_bpm: float | None = Field(default=None, gt=0, le=300)
+    heart_bpm: float | None = Field(default=None, gt=0, le=300)
+    latest_bpm: float | None = Field(default=None, gt=0, le=300)
+    active_energy_kcal: float | None = Field(default=None, ge=0, le=100000)
+    blood_oxygen: float | None = Field(default=None, ge=0, le=100)
+    source: str = "ios_shortcut"
+
+    @field_validator(
+        "steps",
+        "sleep_hours",
+        "sleep_minutes",
+        "sleep_seconds",
+        "resting_bpm",
+        "heart_bpm",
+        "latest_bpm",
+        "active_energy_kcal",
+        "blood_oxygen",
+        mode="before",
+    )
+    @classmethod
+    def _clean_numeric_field(cls, value: Any) -> float | None:
+        return _coerce_optional_number(value)
+
+
+class _AuthFailureLimiter:
+    """Sliding-window tracker that temporarily locks out brute-force callers."""
+
+    def __init__(
+        self,
+        *,
+        window_seconds: float = AUTH_FAIL_WINDOW_SECONDS,
+        max_attempts: int = AUTH_FAIL_MAX_ATTEMPTS,
+        block_seconds: float = AUTH_FAIL_BLOCK_SECONDS,
+    ) -> None:
+        self._window_seconds = window_seconds
+        self._max_attempts = max_attempts
+        self._block_seconds = block_seconds
+        self._failures: dict[str, deque[float]] = {}
+        self._blocked_until: dict[str, float] = {}
+
+    def check_blocked(self, key: str) -> int:
+        now = time.monotonic()
+        until = self._blocked_until.get(key, 0.0)
+        if until <= now:
+            self._blocked_until.pop(key, None)
+            return 0
+        return max(1, math.ceil(until - now))
+
+    def record_failure(self, key: str) -> None:
+        now = time.monotonic()
+        bucket = self._failures.setdefault(key, deque())
+        cutoff = now - self._window_seconds
+        while bucket and bucket[0] < cutoff:
+            bucket.popleft()
+        bucket.append(now)
+        if len(bucket) >= self._max_attempts:
+            self._blocked_until[key] = now + self._block_seconds
+            bucket.clear()
+
+    def reset(self, key: str) -> None:
+        self._failures.pop(key, None)
+        self._blocked_until.pop(key, None)
 
 
 class MobileConnectionManager:
@@ -114,6 +220,83 @@ def _looks_like_image(raw: bytes, content_type: str) -> bool:
     )
 
 
+def _extract_host_only(raw_host: str) -> str:
+    value = raw_host.strip().lower()
+    if not value:
+        return ""
+    if value.startswith("["):
+        end = value.find("]")
+        return value[1:end] if end != -1 else value.strip("[]")
+    if value.count(":") == 1:
+        return value.split(":", 1)[0]
+    return value
+
+
+def _is_loopback_request(request: Request) -> bool:
+    host_from_header = _extract_host_only(request.headers.get("host") or "")
+    host_from_url = (request.url.hostname or "").strip().lower().strip("[]")
+    candidate = host_from_header or host_from_url
+    client_host = ((request.client.host if request.client else "") or "").strip().lower()
+    if client_host and client_host not in {"127.0.0.1", "::1", "testclient"}:
+        return False
+    return candidate in {"127.0.0.1", "localhost", "::1", "testserver"}
+
+
+def _normalize_sleep_hours(payload: HealthReportRequest) -> float | None:
+    if payload.sleep_seconds is not None:
+        return round(payload.sleep_seconds / 3600.0, 2)
+    if payload.sleep_minutes is not None:
+        return round(payload.sleep_minutes / 60.0, 2)
+    if payload.sleep_hours is not None:
+        val = float(payload.sleep_hours)
+        if val > 300:
+            return round(val / 3600.0, 2)
+        if val > 24:
+            return round(val / 60.0, 2)
+        return round(val, 2)
+    return None
+
+
+def _parse_local_datetime(raw: str | None) -> datetime:
+    local_tz = datetime.now().astimezone().tzinfo
+    if raw is None or not raw.strip():
+        return datetime.now().astimezone().replace(microsecond=0)
+    text = raw.strip()
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    dt = datetime.fromisoformat(text)
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=local_tz)
+    return dt.astimezone(local_tz).replace(microsecond=0)
+
+
+def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.tmp")
+    tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp.replace(path)
+
+
+def _load_existing_health(path: Path) -> tuple[dict[str, Any], datetime] | None:
+    if not path.is_file():
+        return None
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8-sig"))
+    except Exception:  # noqa: BLE001
+        return None
+    if not isinstance(raw, dict):
+        return None
+    rec = raw.get("recorded_at")
+    try:
+        if isinstance(rec, str) and rec.strip():
+            dt = _parse_local_datetime(rec)
+        else:
+            dt = datetime.fromtimestamp(path.stat().st_mtime).astimezone()
+    except Exception:  # noqa: BLE001
+        dt = datetime.fromtimestamp(path.stat().st_mtime).astimezone()
+    return raw, dt
+
+
 def create_app(
     config: GatewayConfig,
     *,
@@ -129,6 +312,9 @@ def create_app(
     store = storage or GatewayStorage(config.gateway.data_dir)
     pusher = push_service or OfflinePushService(config.push)
     ws_manager = MobileConnectionManager()
+    auth_limiter = _AuthFailureLimiter()
+    health_lock = asyncio.Lock()
+    health_file = Path(config.gateway.data_dir) / "health.json"
 
     async def handle_bot_message(msg: StoredMessage) -> None:
         await ws_manager.broadcast({"type": "message", "data": msg.to_app_dict()})
@@ -191,13 +377,30 @@ def create_app(
     app.state.push_service = pusher
     app.state.tls_sha256 = tls_sha256
 
+    def _client_key(request: Request | WebSocket) -> str:
+        return ((request.client.host if request.client else "") or "unknown").strip() or "unknown"
+
+    def _enforce_rate_limit(key: str) -> None:
+        retry_after = auth_limiter.check_blocked(key)
+        if retry_after > 0:
+            raise HTTPException(
+                status_code=429,
+                detail="Too many failed authentication attempts",
+                headers={"Retry-After": str(retry_after)},
+            )
+
     def require_token(
+        request: Request,
         authorization: str | None = Header(default=None),
         token: str | None = Query(default=None),
     ) -> str:
+        key = _client_key(request)
+        _enforce_rate_limit(key)
         candidate = _extract_bearer(authorization) or token
         if not _token_matches(config.auth.access_token, candidate):
+            auth_limiter.record_failure(key)
             raise HTTPException(status_code=401, detail="Unauthorized")
+        auth_limiter.reset(key)
         return candidate or ""
 
     def _avatar_url_for(role: str) -> str:
@@ -225,9 +428,70 @@ def create_app(
     async def health() -> dict[str, Any]:
         return {
             "ok": True,
-            "service": "yeling-gateway",
             "onebot_connected": ob_bridge.connected,
         }
+
+    @app.post("/api/v1/health/report")
+    async def report_health(
+        payload: HealthReportRequest,
+        _: str = Depends(require_token),
+    ) -> dict[str, Any]:
+        try:
+            recorded_dt = _parse_local_datetime(payload.recorded_at)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=f"Invalid recorded_at: {exc}") from exc
+
+        incoming: dict[str, Any] = {
+            "steps": int(round(payload.steps)) if payload.steps is not None else None,
+            "sleep_hours": _normalize_sleep_hours(payload),
+            "resting_bpm": round(payload.resting_bpm, 1) if payload.resting_bpm is not None else None,
+            "heart_bpm": round(payload.heart_bpm, 1) if payload.heart_bpm is not None else None,
+            "latest_bpm": round(payload.latest_bpm, 1) if payload.latest_bpm is not None else None,
+            "active_energy_kcal": round(payload.active_energy_kcal, 1)
+            if payload.active_energy_kcal is not None
+            else None,
+            "blood_oxygen": round(payload.blood_oxygen, 1) if payload.blood_oxygen is not None else None,
+        }
+
+        async with health_lock:
+            existing_pair = _load_existing_health(health_file)
+            merged: dict[str, Any] = {
+                "recorded_at": recorded_dt.isoformat(timespec="seconds"),
+                "date": recorded_dt.date().isoformat(),
+                "source": (payload.source or "ios_shortcut").strip() or "ios_shortcut",
+            }
+            same_day_prev: dict[str, Any] = {}
+            if existing_pair is not None:
+                prev_data, prev_dt = existing_pair
+                if prev_dt.date() == recorded_dt.date():
+                    same_day_prev = prev_data
+
+            for field_name in HEALTH_CARRY_OVER_FIELDS:
+                val = incoming.get(field_name)
+                if val is not None:
+                    merged[field_name] = val
+                elif same_day_prev.get(field_name) is not None:
+                    merged[field_name] = same_day_prev[field_name]
+
+            _write_json_atomic(health_file, merged)
+
+            mirror_raw = (config.gateway.health_mirror_file or "").strip()
+            if mirror_raw:
+                mirror_path = Path(mirror_raw)
+                try:
+                    if mirror_path.parent.exists():
+                        _write_json_atomic(mirror_path, merged)
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("Failed to mirror health report to %s: %s", mirror_path, exc)
+
+        return {"ok": True, "health": merged}
+
+    @app.get("/api/v1/health/report")
+    async def get_health_report(_: str = Depends(require_token)) -> dict[str, Any]:
+        loaded = _load_existing_health(health_file)
+        if loaded is None:
+            return {"ok": True, "health": None}
+        return {"ok": True, "health": loaded[0]}
 
     @app.get("/api/v1/profile")
     async def profile(_: str = Depends(require_token)) -> dict[str, Any]:
@@ -419,11 +683,17 @@ def create_app(
 
     @app.websocket("/ws")
     async def mobile_ws(websocket: WebSocket) -> None:
+        key = _client_key(websocket)
+        if auth_limiter.check_blocked(key) > 0:
+            await websocket.close(code=4029, reason="Too many auth failures")
+            return
         header_token = _extract_bearer(websocket.headers.get("authorization"))
         query_token = websocket.query_params.get("token")
         if not _token_matches(config.auth.access_token, header_token or query_token):
+            auth_limiter.record_failure(key)
             await websocket.close(code=4001, reason="Unauthorized")
             return
+        auth_limiter.reset(key)
 
         await ws_manager.connect(websocket)
         try:
@@ -485,7 +755,9 @@ def create_app(
             await ws_manager.disconnect(websocket)
 
     @app.get("/debug", response_class=HTMLResponse)
-    async def debug_console() -> HTMLResponse:
+    async def debug_console(request: Request) -> HTMLResponse:
+        if not config.gateway.allow_public_debug and not _is_loopback_request(request):
+            raise HTTPException(status_code=404, detail="Not Found")
         html_file = STATIC_DIR / "debug.html"
         if not html_file.is_file():
             raise HTTPException(status_code=404, detail="Debug UI missing")

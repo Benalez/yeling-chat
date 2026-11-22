@@ -7,7 +7,9 @@
       "127.0.0.1",
       "localhost"
     ],
-    "data_dir": "gateway_data"
+    "data_dir": "gateway_data",
+    "allow_public_debug": false,
+    "health_mirror_file": ""
   },
   "onebot": {
     "ws_url": "ws://127.0.0.1:6199/ws",
