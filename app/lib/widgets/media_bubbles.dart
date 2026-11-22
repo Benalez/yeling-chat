@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/material.dart';
@@ -7,6 +8,139 @@ import 'package:flutter/services.dart';
 
 import '../models/chat_message.dart';
 import '../services/gateway_client.dart';
+
+/// Reads pixel dimensions from PNG/GIF/WebP/JPEG header bytes without full decode.
+Size? probeImageDimensions(Uint8List bytes) {
+  if (bytes.length < 10) return null;
+
+  if (bytes.length >= 24 &&
+      bytes[0] == 0x89 &&
+      bytes[1] == 0x50 &&
+      bytes[2] == 0x4E &&
+      bytes[3] == 0x47) {
+    final w = (bytes[16] << 24) | (bytes[17] << 16) | (bytes[18] << 8) | bytes[19];
+    final h = (bytes[20] << 24) | (bytes[21] << 16) | (bytes[22] << 8) | bytes[23];
+    if (w > 0 && h > 0) return Size(w.toDouble(), h.toDouble());
+  }
+
+  if (bytes.length >= 10 &&
+      bytes[0] == 0x47 &&
+      bytes[1] == 0x49 &&
+      bytes[2] == 0x46 &&
+      bytes[3] == 0x38) {
+    final w = bytes[6] | (bytes[7] << 8);
+    final h = bytes[8] | (bytes[9] << 8);
+    if (w > 0 && h > 0) return Size(w.toDouble(), h.toDouble());
+  }
+
+  if (bytes.length >= 30 &&
+      bytes[0] == 0x52 &&
+      bytes[1] == 0x49 &&
+      bytes[2] == 0x46 &&
+      bytes[3] == 0x46 &&
+      bytes[8] == 0x57 &&
+      bytes[9] == 0x45 &&
+      bytes[10] == 0x42 &&
+      bytes[11] == 0x50) {
+    final chunk = String.fromCharCodes(bytes.sublist(12, 16));
+    if (chunk == 'VP8X' && bytes.length >= 30) {
+      final w = 1 + (bytes[24] | (bytes[25] << 8) | (bytes[26] << 16));
+      final h = 1 + (bytes[27] | (bytes[28] << 8) | (bytes[29] << 16));
+      if (w > 0 && h > 0) return Size(w.toDouble(), h.toDouble());
+    } else if (chunk == 'VP8L' && bytes.length >= 25 && bytes[20] == 0x2F) {
+      final b0 = bytes[21];
+      final b1 = bytes[22];
+      final b2 = bytes[23];
+      final b3 = bytes[24];
+      final w = 1 + (b0 | ((b1 & 0x3F) << 8));
+      final h = 1 + (((b1 & 0xC0) >> 6) | (b2 << 2) | ((b3 & 0x0F) << 10));
+      if (w > 0 && h > 0) return Size(w.toDouble(), h.toDouble());
+    } else if (chunk == 'VP8 ' && bytes.length >= 30) {
+      final w = (bytes[26] | (bytes[27] << 8)) & 0x3FFF;
+      final h = (bytes[28] | (bytes[29] << 8)) & 0x3FFF;
+      if (w > 0 && h > 0) return Size(w.toDouble(), h.toDouble());
+    }
+  }
+
+  if (bytes.length >= 4 && bytes[0] == 0xFF && bytes[1] == 0xD8) {
+    var i = 2;
+    while (i + 8 < bytes.length) {
+      if (bytes[i] != 0xFF) {
+        i++;
+        continue;
+      }
+      while (i < bytes.length && bytes[i] == 0xFF) {
+        i++;
+      }
+      if (i >= bytes.length) break;
+      final marker = bytes[i];
+      i++;
+      if (marker == 0xD8 ||
+          marker == 0xD9 ||
+          marker == 0x01 ||
+          (marker >= 0xD0 && marker <= 0xD7)) {
+        continue;
+      }
+      if (i + 1 >= bytes.length) break;
+      final segLen = (bytes[i] << 8) | bytes[i + 1];
+      if (segLen < 2) break;
+      final isSof = marker >= 0xC0 &&
+          marker <= 0xCF &&
+          marker != 0xC4 &&
+          marker != 0xC8 &&
+          marker != 0xCC;
+      if (isSof && i + 6 < bytes.length) {
+        final h = (bytes[i + 3] << 8) | bytes[i + 4];
+        final w = (bytes[i + 5] << 8) | bytes[i + 6];
+        if (w > 0 && h > 0) return Size(w.toDouble(), h.toDouble());
+        break;
+      }
+      i += segLen;
+    }
+  }
+  return null;
+}
+
+/// Uses QQ-style compact sizing for stickers/memes while keeping large photos legible.
+BoxConstraints computeChatImageConstraints({
+  required MessageSegment segment,
+  bool isCustomSticker = false,
+  Size? imageSize,
+}) {
+  final mime = segment.mimeType.toLowerCase();
+  final name = segment.filename.toLowerCase();
+  var stickerLike = isCustomSticker ||
+      mime == 'image/gif' ||
+      mime == 'image/webp' ||
+      name.endsWith('.gif') ||
+      name.endsWith('.webp') ||
+      name.contains('sticker') ||
+      name.contains('meme') ||
+      name.contains('emoji');
+
+  if (!stickerLike &&
+      imageSize != null &&
+      imageSize.width > 0 &&
+      imageSize.height > 0) {
+    final maxDim = math.max(imageSize.width, imageSize.height);
+    final ratio = imageSize.width / imageSize.height;
+    final nearSquare = ratio >= 0.78 && ratio <= 1.28;
+    if (maxDim <= 720 || (nearSquare && maxDim <= 1024)) {
+      stickerLike = true;
+    }
+  }
+
+  if (stickerLike) {
+    return const BoxConstraints(maxWidth: 148, maxHeight: 156);
+  }
+  return const BoxConstraints(maxWidth: 204, maxHeight: 240);
+}
+
+class _ResolvedChatImage {
+  const _ResolvedChatImage(this.file, this.size);
+  final File file;
+  final Size? size;
+}
 
 class PinnedImageBubble extends StatefulWidget {
   const PinnedImageBubble({
@@ -23,12 +157,12 @@ class PinnedImageBubble extends StatefulWidget {
 }
 
 class _PinnedImageBubbleState extends State<PinnedImageBubble> {
-  Future<File?>? _fileFuture;
+  Future<_ResolvedChatImage?>? _imageFuture;
 
   @override
   void initState() {
     super.initState();
-    _fileFuture = widget.gateway.getOrFetchMediaFile(widget.segment);
+    _imageFuture = _loadResolvedImage();
   }
 
   @override
@@ -36,8 +170,24 @@ class _PinnedImageBubbleState extends State<PinnedImageBubble> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.segment.mediaId != widget.segment.mediaId ||
         oldWidget.segment.url != widget.segment.url) {
-      _fileFuture = widget.gateway.getOrFetchMediaFile(widget.segment);
+      _imageFuture = _loadResolvedImage();
     }
+  }
+
+  Future<_ResolvedChatImage?> _loadResolvedImage() async {
+    final file = await widget.gateway.getOrFetchMediaFile(widget.segment);
+    if (file == null || !await file.exists()) return null;
+    Size? dims;
+    try {
+      final raf = await file.open();
+      try {
+        final header = await raf.read(65536);
+        dims = probeImageDimensions(header);
+      } finally {
+        await raf.close();
+      }
+    } catch (_) {}
+    return _ResolvedChatImage(file, dims);
   }
 
   void _openFullScreen(File file) {
@@ -78,27 +228,29 @@ class _PinnedImageBubbleState extends State<PinnedImageBubble> {
 
   @override
   Widget build(BuildContext context) {
-    return FutureBuilder<File?>(
-      future: _fileFuture,
+    final isCustomSticker = widget.segment.mediaId.isNotEmpty &&
+        widget.gateway.customStickers.any((s) => s.mediaId == widget.segment.mediaId);
+    return FutureBuilder<_ResolvedChatImage?>(
+      future: _imageFuture,
       builder: (context, snapshot) {
         if (snapshot.connectionState == ConnectionState.waiting) {
           return Container(
-            width: 160,
-            height: 120,
+            width: 140,
+            height: 140,
             decoration: BoxDecoration(
               color: Colors.black26,
-              borderRadius: BorderRadius.circular(10),
+              borderRadius: BorderRadius.circular(12),
             ),
             child: const Center(child: CircularProgressIndicator(strokeWidth: 2)),
           );
         }
-        final file = snapshot.data;
-        if (file == null || !file.existsSync()) {
+        final resolved = snapshot.data;
+        if (resolved == null || !resolved.file.existsSync()) {
           return Container(
             padding: const EdgeInsets.all(10),
             decoration: BoxDecoration(
               color: Colors.black26,
-              borderRadius: BorderRadius.circular(10),
+              borderRadius: BorderRadius.circular(12),
             ),
             child: const Row(
               mainAxisSize: MainAxisSize.min,
@@ -110,13 +262,18 @@ class _PinnedImageBubbleState extends State<PinnedImageBubble> {
             ),
           );
         }
+        final constraints = computeChatImageConstraints(
+          segment: widget.segment,
+          isCustomSticker: isCustomSticker,
+          imageSize: resolved.size,
+        );
         return GestureDetector(
-          onTap: () => _openFullScreen(file),
+          onTap: () => _openFullScreen(resolved.file),
           child: ClipRRect(
-            borderRadius: BorderRadius.circular(10),
+            borderRadius: BorderRadius.circular(12),
             child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 220, maxHeight: 260),
-              child: Image.file(file, fit: BoxFit.cover),
+              constraints: constraints,
+              child: Image.file(resolved.file, fit: BoxFit.contain),
             ),
           ),
         );

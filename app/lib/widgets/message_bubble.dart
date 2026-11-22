@@ -10,6 +10,23 @@ import '../theme/yeling_theme.dart';
 import 'media_bubbles.dart';
 import 'yeling_avatar.dart';
 
+/// Returns true when a message consists purely of image(s)/sticker(s) without
+/// text, voice, file, or quote header, matching QQ's borderless sticker layout.
+bool isStandaloneImageMessage(ChatMessage message) {
+  if (message.replyToMsgId != null) return false;
+  var hasImage = false;
+  for (final seg in message.segments) {
+    if (seg.type == 'reply') continue;
+    if (seg.type == 'text' && seg.text.trim().isEmpty) continue;
+    if (seg.type == 'image') {
+      hasImage = true;
+      continue;
+    }
+    return false;
+  }
+  return hasImage;
+}
+
 class MessageBubble extends StatelessWidget {
   const MessageBubble({
     super.key,
@@ -60,6 +77,7 @@ class MessageBubble extends StatelessWidget {
     final palette = YelingPaletteExtension.of(context);
     final bubbleColor = isUser ? palette.userBubble : palette.botBubble;
     final textColor = isUser ? palette.onUserBubble : palette.onBotBubble;
+    final standaloneImage = isStandaloneImageMessage(message);
     final timeText = message.createdAt > 0
         ? DateFormat('HH:mm').format(DateTime.fromMillisecondsSinceEpoch(message.createdAt * 1000))
         : '';
@@ -128,19 +146,23 @@ class MessageBubble extends StatelessWidget {
                             maxWidth: math.min(MediaQuery.sizeOf(context).width * 0.72, 540),
                           ),
                           child: Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-                            decoration: BoxDecoration(
-                              color: bubbleColor,
-                              borderRadius: BorderRadius.only(
-                                topLeft: const Radius.circular(16),
-                                topRight: const Radius.circular(16),
-                                bottomLeft: Radius.circular(isUser ? 16 : 4),
-                                bottomRight: Radius.circular(isUser ? 4 : 16),
-                              ),
-                              border: (!isUser && !isDark)
-                                  ? Border.all(color: palette.border)
-                                  : null,
-                            ),
+                            padding: standaloneImage
+                                ? EdgeInsets.zero
+                                : const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                            decoration: standaloneImage
+                                ? null
+                                : BoxDecoration(
+                                    color: bubbleColor,
+                                    borderRadius: BorderRadius.only(
+                                      topLeft: const Radius.circular(16),
+                                      topRight: const Radius.circular(16),
+                                      bottomLeft: Radius.circular(isUser ? 16 : 4),
+                                      bottomRight: Radius.circular(isUser ? 4 : 16),
+                                    ),
+                                    border: (!isUser && !isDark)
+                                        ? Border.all(color: palette.border)
+                                        : null,
+                                  ),
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               mainAxisSize: MainAxisSize.min,
@@ -171,7 +193,11 @@ class MessageBubble extends StatelessWidget {
                                       ),
                                     ),
                                   ),
-                                ..._buildSegments(context, textColor),
+                                ..._buildSegments(
+                                  context,
+                                  textColor,
+                                  standaloneImage: standaloneImage,
+                                ),
                               ],
                             ),
                           ),
@@ -189,11 +215,15 @@ class MessageBubble extends StatelessWidget {
     );
   }
 
-  List<Widget> _buildSegments(BuildContext context, Color textColor) {
+  List<Widget> _buildSegments(
+    BuildContext context,
+    Color textColor, {
+    bool standaloneImage = false,
+  }) {
     final widgets = <Widget>[];
     for (final seg in message.segments) {
       if (seg.type == 'reply') continue;
-      if (seg.type == 'text' && seg.text.isNotEmpty) {
+      if (seg.type == 'text' && seg.text.trim().isNotEmpty) {
         widgets.add(
           SelectableText(
             seg.text,
@@ -218,7 +248,7 @@ class MessageBubble extends StatelessWidget {
       } else if (seg.type == 'image') {
         widgets.add(
           Padding(
-            padding: const EdgeInsets.symmetric(vertical: 3),
+            padding: EdgeInsets.symmetric(vertical: standaloneImage ? 2 : 3),
             child: PinnedImageBubble(segment: seg, gateway: gateway),
           ),
         );
