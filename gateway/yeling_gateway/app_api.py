@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections import deque
 from datetime import datetime
+import gzip
 import json
 import logging
 import math
@@ -29,6 +30,7 @@ from fastapi import (
 )
 from fastapi.responses import FileResponse, HTMLResponse
 from pydantic import BaseModel, Field, ValidationError, field_validator
+from starlette.requests import ClientDisconnect
 
 from .config import GatewayConfig, build_pairing_payload
 from .onebot_bridge import OneBotBridge
@@ -751,31 +753,45 @@ def create_app(
     ) -> dict[str, Any]:
         raw_any: Any = {}
         ctype = (request.headers.get("content-type") or "").lower()
-        if "multipart/form-data" in ctype or "application/x-www-form-urlencoded" in ctype:
-            form = await request.form()
-            for val in form.values():
-                if hasattr(val, "read"):
-                    blob = await val.read()
+        clen = request.headers.get("content-length")
+        cenc = (request.headers.get("content-encoding") or "").lower()
+        logger.info("Health webhook incoming ctype=%r len=%r enc=%r", ctype, clen, cenc)
+        try:
+            if "multipart/form-data" in ctype or "application/x-www-form-urlencoded" in ctype:
+                form = await request.form()
+                for val in form.values():
+                    if hasattr(val, "read"):
+                        blob = await val.read()
+                        if blob[:2] == b"\x1f\x8b":
+                            blob = gzip.decompress(blob)
+                        try:
+                            raw_any = json.loads(blob.decode("utf-8-sig"))
+                            break
+                        except Exception:  # noqa: BLE001
+                            continue
+                    elif isinstance(val, str) and val.strip().startswith(("{", "[")):
+                        try:
+                            raw_any = json.loads(val)
+                            break
+                        except Exception:  # noqa: BLE001
+                            continue
+                if not raw_any:
+                    raw_any = {k: str(v) for k, v in form.items() if isinstance(v, str)}
+            else:
+                chunks: list[bytes] = []
+                async for chunk in request.stream():
+                    chunks.append(chunk)
+                raw_bytes = b"".join(chunks)
+                if raw_bytes:
+                    if cenc == "gzip" or raw_bytes[:2] == b"\x1f\x8b":
+                        raw_bytes = gzip.decompress(raw_bytes)
                     try:
-                        raw_any = json.loads(blob.decode("utf-8-sig"))
-                        break
-                    except Exception:  # noqa: BLE001
-                        continue
-                elif isinstance(val, str) and val.strip().startswith(("{", "[")):
-                    try:
-                        raw_any = json.loads(val)
-                        break
-                    except Exception:  # noqa: BLE001
-                        continue
-            if not raw_any:
-                raw_any = {k: str(v) for k, v in form.items() if isinstance(v, str)}
-        else:
-            raw_bytes = await request.body()
-            if raw_bytes:
-                try:
-                    raw_any = json.loads(raw_bytes.decode("utf-8-sig"))
-                except Exception as exc:  # noqa: BLE001
-                    raise HTTPException(status_code=400, detail=f"Invalid JSON payload: {exc}") from exc
+                        raw_any = json.loads(raw_bytes.decode("utf-8-sig"))
+                    except Exception as exc:  # noqa: BLE001
+                        raise HTTPException(status_code=400, detail=f"Invalid JSON payload: {exc}") from exc
+        except ClientDisconnect:
+            logger.warning("Health webhook client disconnected early (declared len=%r)", clen)
+            raise HTTPException(status_code=499, detail="Client disconnected while uploading body")
 
         try:
             debug_snapshot = json.dumps(raw_any, ensure_ascii=False)[:65536]
