@@ -731,13 +731,16 @@ def create_app(
     @app.get("/cert")
     @app.get("/api/v1/tls-cert")
     async def download_tls_cert() -> FileResponse:
-        cert_file = Path(config.gateway.data_dir) / "certs" / "server.crt"
+        certs_dir = Path(config.gateway.data_dir) / "certs"
+        ca_file = certs_dir / "ca.crt"
+        server_file = certs_dir / "server.crt"
+        cert_file = ca_file if ca_file.is_file() else server_file
         if not cert_file.is_file():
             raise HTTPException(status_code=404, detail="TLS certificate not generated")
         return FileResponse(
             cert_file,
             media_type="application/x-x509-ca-cert",
-            filename="yeling-gateway.crt",
+            filename="YelingRootCA.crt" if cert_file == ca_file else "yeling-gateway.crt",
         )
 
     @app.post("/api/v1/health/report")

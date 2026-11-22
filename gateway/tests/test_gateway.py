@@ -149,11 +149,19 @@ def test_config_creation_and_pairing(tmp_path: Path) -> None:
 
 
 def test_tls_certificate_generation_and_stability(tmp_path: Path) -> None:
+    from cryptography import x509
+    from cryptography.x509.oid import ExtendedKeyUsageOID
+
     cert1, key1, fp1 = ensure_tls_certificate(tmp_path / "certs", ["100.64.0.1"])
     cert2, key2, fp2 = ensure_tls_certificate(tmp_path / "certs", ["100.64.0.1"])
     assert cert1.is_file() and key1.is_file()
+    assert (tmp_path / "certs" / "ca.crt").is_file()
     assert len(fp1) == 64
     assert fp1 == fp2
+    leaf = x509.load_pem_x509_certificate(cert1.read_bytes())
+    assert (leaf.not_valid_after_utc - leaf.not_valid_before_utc).days <= 825
+    eku = leaf.extensions.get_extension_for_class(x509.ExtendedKeyUsage).value
+    assert ExtendedKeyUsageOID.SERVER_AUTH in eku
 
 
 def test_storage_idempotency_and_incremental_sync(tmp_path: Path) -> None:
