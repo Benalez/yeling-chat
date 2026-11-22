@@ -102,6 +102,18 @@ def _build_segments_from_request(req: SendMessageRequest) -> list[dict[str, Any]
     return segments
 
 
+def _looks_like_image(raw: bytes, content_type: str) -> bool:
+    if content_type.strip().lower().startswith("image/"):
+        return True
+    return (
+        raw.startswith(b"\x89PNG\r\n\x1a\n")
+        or raw.startswith(b"\xff\xd8\xff")
+        or raw.startswith((b"GIF87a", b"GIF89a"))
+        or (raw.startswith(b"RIFF") and b"WEBP" in raw[:16])
+        or raw.startswith(b"BM")
+    )
+
+
 def create_app(
     config: GatewayConfig,
     *,
@@ -188,6 +200,27 @@ def create_app(
             raise HTTPException(status_code=401, detail="Unauthorized")
         return candidate or ""
 
+    def _avatar_url_for(role: str) -> str:
+        stored = store.get_avatar_media(role)
+        if stored is None:
+            return ""
+        return f"/api/v1/profile/avatar?role={role}&v={stored.media_id[:12]}"
+
+    def _build_profile_payload() -> dict[str, Any]:
+        return {
+            "bot_name": config.onebot.bot_nickname,
+            "bot_uin": str(config.onebot.bot_uin),
+            "user_name": config.onebot.user_nickname,
+            "user_uin": str(config.onebot.user_uin),
+            "bot_avatar_url": _avatar_url_for("bot"),
+            "user_avatar_url": _avatar_url_for("user"),
+            "onebot_connected": ob_bridge.connected,
+            "latest_seq_id": store.get_latest_seq_id(),
+            "last_read_seq_id": store.get_read_seq_id(),
+            "tls_sha256": tls_sha256,
+            "push_configured": pusher.is_configured(),
+        }
+
     @app.get("/api/v1/health")
     async def health() -> dict[str, Any]:
         return {
@@ -198,17 +231,62 @@ def create_app(
 
     @app.get("/api/v1/profile")
     async def profile(_: str = Depends(require_token)) -> dict[str, Any]:
-        return {
-            "bot_name": config.onebot.bot_nickname,
-            "bot_uin": str(config.onebot.bot_uin),
-            "user_name": config.onebot.user_nickname,
-            "user_uin": str(config.onebot.user_uin),
-            "onebot_connected": ob_bridge.connected,
-            "latest_seq_id": store.get_latest_seq_id(),
-            "last_read_seq_id": store.get_read_seq_id(),
-            "tls_sha256": tls_sha256,
-            "push_configured": pusher.is_configured(),
-        }
+        return _build_profile_payload()
+
+    @app.post("/api/v1/profile/avatar")
+    async def upload_profile_avatar(
+        file: UploadFile = File(...),
+        role: str = Query(default="bot"),
+        _: str = Depends(require_token),
+    ) -> dict[str, Any]:
+        clean_role = role.strip().lower()
+        if clean_role not in {"bot", "user"}:
+            raise HTTPException(status_code=400, detail="Unsupported avatar role")
+        raw = await file.read()
+        if not raw:
+            raise HTTPException(status_code=400, detail="Empty upload")
+        if len(raw) > MAX_UPLOAD_BYTES:
+            raise HTTPException(status_code=413, detail="File exceeds 25MB limit")
+        if not _looks_like_image(raw, file.content_type or ""):
+            raise HTTPException(status_code=400, detail="Avatar must be an image file")
+        stored = store.save_media_bytes(
+            data=raw,
+            kind=f"avatar_{clean_role}",
+            filename=file.filename or "avatar.png",
+            mime_type=file.content_type or "",
+        )
+        store.set_avatar_media(clean_role, stored.media_id)
+        payload = _build_profile_payload()
+        await ws_manager.broadcast({"type": "profile_updated", "data": payload})
+        return {"ok": True, **payload}
+
+    @app.get("/api/v1/profile/avatar")
+    async def get_profile_avatar(
+        role: str = Query(default="bot"),
+        _: str = Depends(require_token),
+    ) -> FileResponse:
+        clean_role = role.strip().lower()
+        stored = store.get_avatar_media(clean_role)
+        if stored is None or not Path(stored.file_path).is_file():
+            raise HTTPException(status_code=404, detail="Avatar not set")
+        return FileResponse(
+            stored.file_path,
+            media_type=stored.mime_type,
+            filename=stored.filename,
+        )
+
+    @app.delete("/api/v1/profile/avatar")
+    async def delete_profile_avatar(
+        role: str = Query(default="bot"),
+        _: str = Depends(require_token),
+    ) -> dict[str, Any]:
+        clean_role = role.strip().lower()
+        if clean_role not in {"bot", "user"}:
+            raise HTTPException(status_code=400, detail="Unsupported avatar role")
+        store.set_avatar_media(clean_role, "")
+        payload = _build_profile_payload()
+        await ws_manager.broadcast({"type": "profile_updated", "data": payload})
+        return {"ok": True, **payload}
 
     @app.get("/api/v1/pairing")
     async def pairing_info(
@@ -352,14 +430,7 @@ def create_app(
             await websocket.send_json(
                 {
                     "type": "hello",
-                    "data": {
-                        "bot_name": config.onebot.bot_nickname,
-                        "bot_uin": str(config.onebot.bot_uin),
-                        "user_uin": str(config.onebot.user_uin),
-                        "onebot_connected": ob_bridge.connected,
-                        "latest_seq_id": store.get_latest_seq_id(),
-                        "last_read_seq_id": store.get_read_seq_id(),
-                    },
+                    "data": _build_profile_payload(),
                 }
             )
             while True:

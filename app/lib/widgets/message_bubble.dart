@@ -6,6 +6,7 @@ import '../services/face_catalog.dart';
 import '../services/gateway_client.dart';
 import '../theme/yeling_theme.dart';
 import 'media_bubbles.dart';
+import 'yeling_avatar.dart';
 
 class MessageBubble extends StatelessWidget {
   const MessageBubble({
@@ -73,13 +74,10 @@ class MessageBubble extends StatelessWidget {
           if (!isUser) ...[
             GestureDetector(
               onDoubleTap: onAvatarDoubleTap,
-              child: CircleAvatar(
+              child: YelingAvatar(
+                avatarBytes: gateway.botAvatarBytes,
+                fallbackText: message.senderName,
                 radius: 18,
-                backgroundColor: YelingTheme.crimson.withOpacity(0.25),
-                child: Text(
-                  message.senderName.isNotEmpty ? message.senderName.substring(0, 1) : '夜',
-                  style: const TextStyle(color: YelingTheme.softCrimson, fontWeight: FontWeight.bold),
-                ),
               ),
             ),
             const SizedBox(width: 8),

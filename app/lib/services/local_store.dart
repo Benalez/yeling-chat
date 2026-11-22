@@ -148,4 +148,21 @@ class LocalStore {
     final cleanExt = ext.startsWith('.') ? ext : (ext.isEmpty ? '' : '.$ext');
     return File(p.join(dir.path, '$mediaId$cleanExt'));
   }
+
+  Future<File> avatarFile(String profileId, String role) async {
+    return mediaCacheFile(profileId, 'avatar_$role', '.img');
+  }
+
+  String loadAvatarVersion(String profileId, String role) {
+    return _prefs.getString('yeling_avatar_ver_${profileId}_$role') ?? '';
+  }
+
+  Future<void> saveAvatarVersion(String profileId, String role, String version) async {
+    final key = 'yeling_avatar_ver_${profileId}_$role';
+    if (version.isEmpty) {
+      await _prefs.remove(key);
+    } else {
+      await _prefs.setString(key, version);
+    }
+  }
 }

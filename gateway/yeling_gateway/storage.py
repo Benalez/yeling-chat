@@ -398,3 +398,32 @@ class GatewayStorage:
                 "SELECT * FROM media WHERE media_id=?", (media_id,)
             ).fetchone()
             return self._row_to_media(row) if row is not None else None
+
+    def set_avatar_media(self, role: str, media_id: str) -> None:
+        clean_role = role.strip().lower()
+        if clean_role not in {"bot", "user"}:
+            raise ValueError(f"Unsupported avatar role: {role!r}")
+        key = f"avatar_{clean_role}_media_id"
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO kv(key, value) VALUES(?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (key, media_id.strip()),
+            )
+            self._conn.commit()
+
+    def get_avatar_media(self, role: str) -> StoredMedia | None:
+        clean_role = role.strip().lower()
+        if clean_role not in {"bot", "user"}:
+            return None
+        key = f"avatar_{clean_role}_media_id"
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT value FROM kv WHERE key=?", (key,)
+            ).fetchone()
+            if row is None or not str(row["value"]).strip():
+                return None
+            media = self.get_media(str(row["value"]).strip())
+            if media is None or not Path(media.file_path).is_file():
+                return None
+            return media

@@ -15,6 +15,7 @@ import '../services/face_catalog.dart';
 import '../services/gateway_client.dart';
 import '../theme/yeling_theme.dart';
 import '../widgets/message_bubble.dart';
+import '../widgets/yeling_avatar.dart';
 import 'settings_screen.dart';
 
 class ChatScreen extends StatefulWidget {
@@ -323,30 +324,35 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     return Scaffold(
       appBar: AppBar(
         titleSpacing: 12,
-        title: GestureDetector(
-          onDoubleTap: _triggerPoke,
-          child: Row(
-            children: [
-              CircleAvatar(
+        title: Row(
+          children: [
+            GestureDetector(
+              onTap: () => showBotAvatarSheet(
+                context,
+                widget.gateway,
+                widget.activeProfile.botName,
+              ),
+              child: YelingAvatar(
+                avatarBytes: widget.gateway.botAvatarBytes,
+                fallbackText: widget.activeProfile.botName,
                 radius: 17,
-                backgroundColor: YelingTheme.crimson.withOpacity(0.28),
-                child: Text(
-                  widget.activeProfile.botName.isNotEmpty
-                      ? widget.activeProfile.botName.substring(0, 1)
-                      : '夜',
-                  style: const TextStyle(color: YelingTheme.softCrimson, fontWeight: FontWeight.bold),
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onDoubleTap: _triggerPoke,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(widget.activeProfile.botName, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
+                    _buildStatusSubtitle(),
+                  ],
                 ),
               ),
-              const SizedBox(width: 10),
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(widget.activeProfile.botName, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
-                  _buildStatusSubtitle(),
-                ],
-              ),
-            ],
-          ),
+            ),
+          ],
         ),
         actions: [
           IconButton(

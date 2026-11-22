@@ -368,16 +368,18 @@ class OneBotBridge:
                             b64 = base64.b64encode(
                                 Path(stored.file_path).read_bytes()
                             ).decode("ascii")
-                            ob_segments.append(
-                                {"type": kind, "data": {"file": f"base64://{b64}"}}
-                            )
+                            seg_data: dict[str, Any] = {"file": f"base64://{b64}"}
                         else:
-                            ob_segments.append(
-                                {"type": kind, "data": {"file": stored.file_path}}
-                            )
+                            seg_data = {"file": stored.file_path}
+                        if kind == "file" and stored.filename:
+                            seg_data["name"] = stored.filename
+                        ob_segments.append({"type": kind, "data": seg_data})
                         raw_parts.append(f"[{kind}]")
                 elif file_ref:
-                    ob_segments.append({"type": kind, "data": {"file": file_ref}})
+                    seg_data = {"file": file_ref}
+                    if kind == "file" and seg.get("filename"):
+                        seg_data["name"] = str(seg["filename"])
+                    ob_segments.append({"type": kind, "data": seg_data})
                     raw_parts.append(f"[{kind}]")
 
         return ob_segments, "".join(raw_parts)
@@ -435,6 +437,18 @@ class OneBotBridge:
                     app_segments.append({"type": seg_type, **stored.to_meta_dict()})
                 elif source:
                     app_segments.append({"type": seg_type, "url": source})
+            elif seg_type in {"node", "forward"}:
+                nested = data.get("content") or data.get("messages")
+                if isinstance(nested, (list, str)):
+                    sub_segs, sub_plain, sub_reply = await self._ingest_onebot_segments(nested)
+                    if reply_to_msg_id is None and sub_reply is not None:
+                        reply_to_msg_id = sub_reply
+                    if sub_segs:
+                        if app_segments and sub_plain:
+                            app_segments.append({"type": "text", "text": "\n"})
+                            plain_parts.append("\n")
+                        app_segments.extend(sub_segs)
+                        plain_parts.append(sub_plain)
             elif seg_type == "at":
                 qq = str(data.get("qq", "")).strip()
                 if qq and qq != str(self.config.user_uin):
@@ -480,16 +494,23 @@ class OneBotBridge:
         }
 
     async def dispatch_action(self, action: str, params: dict[str, Any]) -> Any:
-        if action in {"send_private_msg", "send_msg"}:
+        if action in {"send_private_msg", "send_msg", "send_private_forward_msg", "send_forward_msg"}:
             msg_type = params.get("message_type")
-            if action == "send_msg" and msg_type == "group":
+            if action in {"send_msg", "send_forward_msg"} and (
+                msg_type == "group" or params.get("group_id") is not None
+            ):
                 raise ValueError("Group messaging is not supported by Yeling private gateway")
             target_uid = params.get("user_id")
             if target_uid is not None and int(target_uid) != self.config.user_uin:
                 raise ValueError(f"Unknown user_id {target_uid}")
 
+            raw_msg_payload = (
+                params.get("messages")
+                if action in {"send_private_forward_msg", "send_forward_msg"}
+                else params.get("message")
+            )
             segments, plain_text, reply_to = await self._ingest_onebot_segments(
-                params.get("message")
+                raw_msg_payload
             )
             if not segments and not plain_text:
                 return {"message_id": 0}

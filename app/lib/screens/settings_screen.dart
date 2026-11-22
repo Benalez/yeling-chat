@@ -4,6 +4,7 @@ import 'package:qr_flutter/qr_flutter.dart';
 
 import '../models/server_profile.dart';
 import '../services/gateway_client.dart';
+import '../widgets/yeling_avatar.dart';
 import 'pairing_screen.dart';
 
 class SettingsScreen extends StatefulWidget {
@@ -64,6 +65,74 @@ class _SettingsScreenState extends State<SettingsScreen> {
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
+          ListenableBuilder(
+            listenable: widget.gateway,
+            builder: (context, _) {
+              final hasCustomAvatar = widget.gateway.botAvatarBytes != null;
+              return Card(
+                child: Padding(
+                  padding: const EdgeInsets.all(14),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text('形象与头像', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+                      const SizedBox(height: 10),
+                      Row(
+                        children: [
+                          GestureDetector(
+                            onTap: () => showBotAvatarSheet(context, widget.gateway, active.botName),
+                            child: YelingAvatar(
+                              avatarBytes: widget.gateway.botAvatarBytes,
+                              fallbackText: active.botName,
+                              radius: 28,
+                            ),
+                          ),
+                          const SizedBox(width: 14),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(active.botName, style: const TextStyle(fontSize: 15.5, fontWeight: FontWeight.w600)),
+                                const SizedBox(height: 2),
+                                Text(
+                                  hasCustomAvatar ? '已启用自定义头像（网关同步保存）' : '默认文字头像，点击右侧从相册上传',
+                                  style: TextStyle(
+                                    fontSize: 12.5,
+                                    color: Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.68),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 12),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: FilledButton.tonalIcon(
+                              onPressed: () => pickAndUploadBotAvatar(context, widget.gateway),
+                              icon: const Icon(Icons.photo_library_outlined),
+                              label: const Text('更换夜绫头像'),
+                            ),
+                          ),
+                          if (hasCustomAvatar) ...[
+                            const SizedBox(width: 10),
+                            OutlinedButton.icon(
+                              onPressed: () => resetBotAvatar(context, widget.gateway),
+                              icon: const Icon(Icons.restart_alt),
+                              label: const Text('恢复默认'),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            },
+          ),
+          const SizedBox(height: 14),
           Card(
             child: Padding(
               padding: const EdgeInsets.all(14),

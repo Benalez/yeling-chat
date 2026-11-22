@@ -137,12 +137,15 @@
   <header>
     <div class="bar">
       <span id="wsDot" class="status-dot"></span>
+      <img id="botAvatarImg" alt="avatar" style="width:26px;height:26px;border-radius:50%;object-fit:cover;display:none;" />
       <strong id="botTitle">夜绫 Gateway 联调</strong>
       <span id="obState" style="font-size:12px;color:var(--muted);">未连接</span>
     </div>
     <div class="bar">
       <input id="tokenInput" type="password" placeholder="粘贴 access_token" style="width:220px;" />
+      <input id="avatarInput" type="file" accept="image/*" style="display:none;" />
       <button id="connectBtn">连接</button>
+      <button id="avatarBtn" class="secondary">改头像</button>
       <button id="scheduleBtn" class="secondary">查本周课表</button>
       <button id="pairBtn" class="secondary">复制配对串</button>
       <button id="pokeBtn" class="secondary">戳一戳</button>
@@ -306,7 +309,10 @@
         if (frame.type === "hello") {
           botTitle.textContent = frame.data.bot_name || "夜绫";
           showBaseStatus(frame.data.onebot_connected ? "AstrBot 已连线" : "等待 AstrBot 连入");
+          refreshBotAvatar(frame.data.bot_avatar_url || "");
           syncMessages();
+        } else if (frame.type === "profile_updated") {
+          refreshBotAvatar((frame.data && frame.data.bot_avatar_url) || "");
         } else if (frame.type === "status") {
           showBaseStatus(frame.data.onebot_connected ? "AstrBot 已连线" : "AstrBot 断开");
         } else if (frame.type === "typing") {
@@ -367,6 +373,37 @@
       if (data.media) {
         await sendSegments([{ type: kind, media_id: data.media.media_id }]);
       }
+      e.target.value = "";
+    };
+    const botAvatarImg = document.getElementById("botAvatarImg");
+    async function refreshBotAvatar(url) {
+      if (!url) {
+        botAvatarImg.style.display = "none";
+        botAvatarImg.removeAttribute("src");
+        return;
+      }
+      try {
+        const r = await fetch(url, { headers: authHeaders() });
+        if (!r.ok) { botAvatarImg.style.display = "none"; return; }
+        const blob = await r.blob();
+        botAvatarImg.src = URL.createObjectURL(blob);
+        botAvatarImg.style.display = "inline-block";
+      } catch (_) {}
+    }
+
+    document.getElementById("avatarBtn").onclick = () => document.getElementById("avatarInput").click();
+    document.getElementById("avatarInput").onchange = async (e) => {
+      const f = e.target.files[0];
+      if (!f) return;
+      const fd = new FormData();
+      fd.append("file", f);
+      const res = await fetch("/api/v1/profile/avatar?role=bot", {
+        method: "POST",
+        headers: authHeaders(),
+        body: fd
+      });
+      const data = await res.json();
+      if (data.bot_avatar_url) await refreshBotAvatar(data.bot_avatar_url);
       e.target.value = "";
     };
     document.getElementById("scheduleBtn").onclick = () => sendSegments([{ type: "text", text: "/课表 本周" }]);

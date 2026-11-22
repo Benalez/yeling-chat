@@ -63,6 +63,10 @@ class GatewayClient extends ChangeNotifier {
   int latestSeqId = 0;
   int lastReadSeqId = 0;
   String? connectionError;
+  Uint8List? botAvatarBytes;
+  Uint8List? userAvatarBytes;
+  String _botAvatarVersion = '';
+  String _userAvatarVersion = '';
 
   ServerProfile? get profile => _profile;
   List<ChatMessage> get messages => List.unmodifiable(_messages);
@@ -125,12 +129,17 @@ class GatewayClient extends ChangeNotifier {
     _manualDisconnect = false;
     _reconnectAttempt = 0;
     connectionError = null;
+    botAvatarBytes = null;
+    userAvatarBytes = null;
+    _botAvatarVersion = store.loadAvatarVersion(profile.id, 'bot');
+    _userAvatarVersion = store.loadAvatarVersion(profile.id, 'user');
     _messages.clear();
     _byOnebotId.clear();
     _seenSeqIds.clear();
     latestSeqId = await store.getMaxSeqId(profile.id);
     lastReadSeqId = profile.lastReadSeqId;
 
+    await _loadCachedAvatars(profile.id);
     final cached = await store.loadMessages(profile.id, limit: 250);
     for (final msg in cached) {
       _insertLocalMessage(msg, persist: false);
@@ -138,6 +147,24 @@ class GatewayClient extends ChangeNotifier {
     notifyListeners();
 
     await _connectAndSync();
+  }
+
+  Future<void> _loadCachedAvatars(String profileId) async {
+    for (final role in ['bot', 'user']) {
+      try {
+        final f = await store.avatarFile(profileId, role);
+        if (await f.exists()) {
+          final bytes = await f.readAsBytes();
+          if (bytes.isNotEmpty) {
+            if (role == 'bot') {
+              botAvatarBytes = bytes;
+            } else {
+              userAvatarBytes = bytes;
+            }
+          }
+        }
+      } catch (_) {}
+    }
   }
 
   Future<void> disconnect() async {
@@ -241,10 +268,14 @@ class GatewayClient extends ChangeNotifier {
         _reconnectAttempt = 0;
         connectionError = null;
         onebotConnected = data['onebot_connected'] == true;
+        _syncAvatarsFromPayload(data);
         final serverSeq = (data['latest_seq_id'] as num?)?.toInt() ?? 0;
         if (serverSeq > latestSeqId) {
           syncMessages();
         }
+        notifyListeners();
+      } else if (type == 'profile_updated' && data is Map<String, dynamic>) {
+        _syncAvatarsFromPayload(data);
         notifyListeners();
       } else if (type == 'status' && data is Map<String, dynamic>) {
         onebotConnected = data['onebot_connected'] == true;
@@ -577,6 +608,108 @@ class GatewayClient extends ChangeNotifier {
         body: jsonEncode({'seq_id': seqId}),
       );
     } catch (_) {}
+  }
+
+  Future<void> _syncAvatarsFromPayload(Map<String, dynamic> payload) async {
+    await _syncSingleAvatar('bot', (payload['bot_avatar_url'] ?? '').toString().trim());
+    await _syncSingleAvatar('user', (payload['user_avatar_url'] ?? '').toString().trim());
+  }
+
+  Future<void> _syncSingleAvatar(String role, String avatarPath) async {
+    final prof = _profile;
+    final client = _httpClient;
+    if (prof == null || client == null) return;
+
+    if (avatarPath.isEmpty) {
+      await _setRoleAvatar(prof.id, role, null, '');
+      return;
+    }
+
+    final parsed = Uri.tryParse(avatarPath);
+    final ver = parsed?.queryParameters['v'] ?? avatarPath;
+    final currentVer = role == 'bot' ? _botAvatarVersion : _userAvatarVersion;
+    final currentBytes = role == 'bot' ? botAvatarBytes : userAvatarBytes;
+    if (ver == currentVer && currentBytes != null && currentBytes.isNotEmpty) {
+      return;
+    }
+
+    try {
+      final url = avatarPath.startsWith('http')
+          ? avatarPath
+          : '${prof.httpBaseUrl}${avatarPath.startsWith('/') ? avatarPath : '/$avatarPath'}';
+      final res = await client.get(Uri.parse(url), headers: _authHeaders);
+      if (res.statusCode == 200 && res.bodyBytes.isNotEmpty) {
+        await _setRoleAvatar(prof.id, role, res.bodyBytes, ver);
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _setRoleAvatar(
+    String profileId,
+    String role,
+    Uint8List? bytes,
+    String version,
+  ) async {
+    if (role == 'bot') {
+      botAvatarBytes = bytes;
+      _botAvatarVersion = version;
+    } else {
+      userAvatarBytes = bytes;
+      _userAvatarVersion = version;
+    }
+    try {
+      final f = await store.avatarFile(profileId, role);
+      if (bytes == null || bytes.isEmpty) {
+        if (await f.exists()) await f.delete();
+      } else {
+        await f.writeAsBytes(bytes, flush: true);
+      }
+      await store.saveAvatarVersion(profileId, role, version);
+    } catch (_) {}
+    notifyListeners();
+  }
+
+  Future<bool> uploadAvatar(File file, {String role = 'bot'}) async {
+    final prof = _profile;
+    if (prof == null) return false;
+    _ensureHttpClient();
+    try {
+      final rawBytes = await file.readAsBytes();
+      if (rawBytes.isEmpty) return false;
+      final req = http.MultipartRequest(
+        'POST',
+        Uri.parse('${prof.httpBaseUrl}/api/v1/profile/avatar?role=$role'),
+      );
+      req.headers.addAll(_authHeaders);
+      req.files.add(await http.MultipartFile.fromPath('file', file.path));
+      final streamed = await _httpClient!.send(req);
+      final res = await http.Response.fromStream(streamed);
+      if (res.statusCode != 200) return false;
+      final body = jsonDecode(res.body) as Map<String, dynamic>;
+      final url = (body['${role}_avatar_url'] ?? '').toString().trim();
+      final ver = Uri.tryParse(url)?.queryParameters['v'] ?? '${DateTime.now().millisecondsSinceEpoch}';
+      await _setRoleAvatar(prof.id, role, rawBytes, ver);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<bool> resetAvatar({String role = 'bot'}) async {
+    final prof = _profile;
+    if (prof == null) return false;
+    _ensureHttpClient();
+    try {
+      final res = await _httpClient!.delete(
+        Uri.parse('${prof.httpBaseUrl}/api/v1/profile/avatar?role=$role'),
+        headers: _authHeaders,
+      );
+      if (res.statusCode != 200) return false;
+      await _setRoleAvatar(prof.id, role, null, '');
+      return true;
+    } catch (_) {
+      return false;
+    }
   }
 
   Future<Map<String, dynamic>?> fetchPairing() async {
