@@ -1,72 +1,51 @@
-# Apple Watch / iPhone 健康数据配置指南
+# Apple Watch / iPhone 健康数据配置指南（纯网关直传 · 无需 iCloud）
 
-本指南用于在 iPhone（配合 Apple Watch）上配置健康数据自动同步，使**夜绫**能够在对话中感知你的睡眠、步数、心率与血氧状态，并在**睡眠偏少 / 步数过低 / 心率偏高 / 血氧偏低**时主动发消息关心你。
+本指南通过 `yeling-gateway` 直接从 iPhone 接收 Apple Watch 健康数据（不再依赖 iCloud 云盘同步），让**夜绫**在对话中感知你的睡眠、步数、心率与血氧状态，并在**睡眠偏少 / 步数过低 / 心率偏高 / 血氧偏低**时主动发消息关心你。
 
 ---
 
-## 一、先在 iPhone 信任自签 HTTPS 证书（推荐，仅需 10 秒）
+## 一、先让 iPhone 信任网关自签 HTTPS 证书（仅需一次）
 
-实时接口走 `https://frp-cup.com:56670/api/v1/health/report`。因为网关使用自签证书，首次需信任一次证书：
+因为网关走自签 HTTPS（`https://frp-cup.com:56670`），首次在 iPhone 安装信任一次证书后，无论是《Health Auto Export》还是系统《快捷指令》都能在后台静默加密上报：
 
-1. 在电脑端已为你将证书导出到 iCloud：`夜绫/yeling-gateway.crt`（纯公钥证书，不含私钥）。
-2. 打开 iPhone **文件** App → `iCloud 云盘` → `夜绫` → 点击 `yeling-gateway.crt` → 允许下载描述文件。
-3. 打开 iPhone **设置** → **已下载描述文件** → 点右上角 **安装**。
+1. 直接用 iPhone **Safari 浏览器**打开：`https://frp-cup.com:56670/cert`
+2. 点击页面里的 **显示详细信息 → 访问此网站** → 弹出「此网站正尝试下载一个配置描述文件」时点 **允许**。
+3. 打开 iPhone **设置 → 已下载描述文件** → 右上角 **安装**。
 4. 打开 **设置 → 通用 → 关于本机 → 证书信任设置** → 开启 `YelingChatGateway` 的 **完全信任** 开关。
 
-> 如果不想装证书，也可跳过这一步，改用下方「兜底方案 B（只写 iCloud 文件）」。
+---
+
+## 二、选择任意一种零 iCloud 直传方式
+
+### 方式 A（推荐）：App Store 安装《Health Auto Export》全自动后台同步
+免手写快捷指令，可全自动在后台定时推送 Apple Watch 数据：
+1. 在 App Store 下载安装 **Health Auto Export**，开启「健康」读取权限。
+2. 新建一个 **Automated Export（REST API / Webhook）**：
+   - **URL**：`https://frp-cup.com:56670/api/v1/health/webhook`
+   - **Headers**：`Authorization` = `Bearer <填写 gateway_config.json 中的 auth.access_token>`
+   - **Export Format**：`JSON`（Export Version v2 默认 `data.metrics` 格式可直接识别）
+   - **Metrics** 勾选：`Steps`、`Sleep Analysis`、`Resting Heart Rate`、`Heart Rate`、`Active Energy`、`Blood Oxygen Saturation`
+   - **Sync Cadence**：每小时或每次打开/后台自动推送即可。
 
 ---
 
-## 二、在 iPhone 创建「向夜绫同步健康」快捷指令
-
-打开 iPhone **快捷指令** App → 右上角 **+** 新建，依次添加以下动作：
-
-### 第 1 步：从健康 App 读取样本
-1. **查找健康样本** → 类型选 **睡眠分析**，排序选 `开始日期` `最新`（过滤昨夜到今晨）→ 取持续时间 / 计算小时数。
-2. **查找健康样本** → 类型选 **步数**，时间 `今天`，合计或逐条求和（变量记为 `steps`）。
-3. **查找健康样本** → 类型选 **静息心率**，排序 `最新`，限制 `1` 条（变量记为 `resting_bpm`）。
-4. **查找健康样本** → 类型选 **心率**，排序 `最新`，限制 `1` 条（变量记为 `latest_bpm`）。
-5. *(可选)* **查找健康样本** → 类型选 **活动能量**（今日总计 `active_energy_kcal`）及 **血氧饱和度**（最新 `1` 条 `blood_oxygen`，传 `0.98` 或 `98` 网关会自动归一化）。
-
-### 第 2 步：组装词典并上传
-添加一个 **获取 URL 内容**（`POST`）：
-- **URL**：`https://frp-cup.com:56670/api/v1/health/report`
-- **方法**：`POST`
-- **请求头 (Headers)**：
-  - `Authorization` = `Bearer <填写 gateway_config.json 中的 auth.access_token>`
-  - `Content-Type` = `application/json`
-- **请求体 (JSON)**：
-
-| 字段 | 类型 | 说明 | 示例值 |
-| --- | --- | --- | --- |
-| `sleep_hours` | 数字/文本 | 昨晚睡眠时长（也支持秒/分钟自动换算） | `7.2` |
-| `steps` | 数字/文本 | 今日步数 | `5420` |
-| `resting_bpm` | 数字/文本 | 今日静息心率 | `64` |
-| `latest_bpm` | 数字/文本 | 最新心率 | `82` |
-| `active_energy_kcal` | 数字/文本 | 活动能量（千卡） | `310` |
-| `blood_oxygen` | 数字/文本 | 血氧（`0.98` 或 `98` 均可） | `98` |
-| `source` | 文本 | 来源标记 | `ios_shortcut` |
-
-*(注：不需要每次传全所有字段——网关会自动保留同一天前次上报的指标，只覆盖这次有值的字段，并自动同步镜像到 `iCloudDrive\夜绫\health.json`。)*
-
-### 第 3 步（可选兜底方案 B）：同时写入 iCloud 云盘
-如果未配置证书信任，可在快捷指令结尾把上述 **词典**（JSON 文本）用 **存储文件（开启覆盖）** 保存为 `iCloud 云盘/夜绫/health.json`。
+### 方式 B（零第三方 App）：苹果原生《快捷指令》HTTP POST 直传
+1. 打开 **快捷指令 → +**：用 **查找健康样本** 分别读取：
+   - 睡眠分析（昨夜睡眠时长）→ `sleep_hours`
+   - 步数（今日累计）→ `steps`
+   - 静息心率（最新 1 条）→ `resting_bpm`
+   - 心率（最新 1 条）→ `latest_bpm`
+   - *(可选)* 活动能量 `active_energy_kcal`、血氧 `blood_oxygen`
+2. 添加 **获取 URL 内容**：
+   - **URL**：`https://frp-cup.com:56670/api/v1/health/report`
+   - **方法**：`POST`
+   - **请求头**：`Authorization` = `Bearer <填写 gateway_config.json 中的 auth.access_token>`，`Content-Type` = `application/json`
+   - **请求体 (JSON)**：传入上述字段（无需每次传全，网关会自动保留当天已传过的其他指标）
+3. 在 **快捷指令 → 自动化** 添加 `08:30`、`13:00`、`19:00`、`22:30` 及「打开夜绫 App 时」自动静默执行（**立即运行** + 关闭**运行时通知**）。
 
 ---
 
-## 三、设置「自动化」自动静默同步
-
-在 **快捷指令 → 自动化** 中新增 2～3 个个人自动化（均勾选 **立即运行**、关闭 **运行时通知**）：
-1. **每日特定时间**：`08:30`、`13:00`、`19:00`、`22:30` 运行一次（覆盖起床睡眠、午间心率/步数、晚间活动量检测）。
-2. **离开/到达常用地点** 或 **打开「夜绫」App 时** 运行一次，保证刚打开聊天时数据永远是最新。
-
----
-
-## 四、电脑端已配妥的阈值与推送行为
-
-- **对话感知（`astrbot_plugin_health_icloud`）**：优先读取最新 `gateway_data/health.json` 或 `iCloudDrive\夜绫\health.json`，自动识别 `200000001` 私聊会话注入身体状态参考。
-- **异常主动关心（`astrbot_plugin_body_monitor`）**：目标已绑定到 `yeling_app:FriendMessage:200000001`（联动 Bark 锁屏推送）：
-  - 睡眠 `< 5.0h`（每日最多触发 1 次，避开 `01:00–07:59` 夜间静默）
-  - 步数 `< 2000 步`（仅在 `18:00` 后检测，每日最多 1 次）
-  - 心率 `>= 95 bpm`（`resting_bpm` 或 `latest_bpm` 任一超标即触发，冷却 `180` 分钟）
-  - 血氧 `< 94%`（每日最多触发 1 次）
+## 三、电脑端已生效的配置
+- **数据落盘**：只读取并保存在本地 `D:\Gemini\yeling_chat\gateway\gateway_data\health.json`，已完全关闭 iCloud 镜像。
+- **对话感知（`astrbot_plugin_health_icloud`）**：自动读取本地 `health.json`，为 `200000001` 私聊注入身体状态参考。
+- **异常主动关心（`astrbot_plugin_body_monitor`）**：目标已指向 `yeling_app:FriendMessage:200000001`，检测睡眠 `< 5.0h`、18 点后步数 `< 2000`、心率 `>= 95 bpm`（`180` 分钟冷却）、血氧 `< 94%`，避开 `01:00–07:59` 夜间静默，以夜绫口吻主动发消息关心并触发 Bark 推送。

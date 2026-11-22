@@ -234,6 +234,62 @@ def test_health_report_normalization_merge_and_mirror(tmp_path: Path) -> None:
         assert l_health["blood_oxygen"] == 98.0
         assert l_health["date"] == "2026-11-24"
 
+        # Health Auto Export webhook format + public cert download endpoint
+        hae = client.post(
+            "/api/v1/health/webhook",
+            headers=headers,
+            json={
+                "data": {
+                    "metrics": [
+                        {
+                            "name": "step_count",
+                            "units": "count",
+                            "data": [
+                                {"qty": 1200, "date": "2026-11-25 09:00:00 +0800"},
+                                {"qty": 2400, "date": "2026-11-25 14:30:00 +0800"},
+                            ],
+                        },
+                        {
+                            "name": "resting_heart_rate",
+                            "units": "count/min",
+                            "data": [{"qty": 63, "date": "2026-11-25 08:00:00 +0800"}],
+                        },
+                        {
+                            "name": "heart_rate",
+                            "units": "count/min",
+                            "data": [{"Avg": 81, "qty": 96, "date": "2026-11-25 14:32:00 +0800"}],
+                        },
+                        {
+                            "name": "active_energy",
+                            "units": "kJ",
+                            "data": [{"qty": 418.4, "date": "2026-11-25 14:30:00 +0800"}],
+                        },
+                        {
+                            "name": "sleep_analysis",
+                            "units": "hr",
+                            "data": [{"totalSleep": 6.5, "date": "2026-11-25 07:30:00 +0800"}],
+                        },
+                    ]
+                }
+            },
+        )
+        assert hae.status_code == 200
+        h_data = hae.json()["health"]
+        assert h_data["source"] == "health_auto_export"
+        assert h_data["steps"] == 3600
+        assert h_data["resting_bpm"] == 63.0
+        assert h_data["latest_bpm"] == 96.0
+        assert h_data["active_energy_kcal"] == 100.0
+        assert h_data["sleep_hours"] == 6.5
+        assert h_data["date"] == "2026-11-25"
+
+        cert_dir = tmp_path / "data" / "certs"
+        cert_dir.mkdir(parents=True, exist_ok=True)
+        (cert_dir / "server.crt").write_text("-----BEGIN CERTIFICATE-----\nTEST\n-----END CERTIFICATE-----\n")
+        cert_res = client.get("/cert")
+        assert cert_res.status_code == 200
+        assert b"BEGIN CERTIFICATE" in cert_res.content
+
 
 def test_security_hardening_debug_health_ws_header_and_rate_limit(tmp_path: Path) -> None:
     cfg = _build_cfg(tmp_path)

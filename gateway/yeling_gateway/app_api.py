@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import (
+    Body,
     Depends,
     FastAPI,
     File,
@@ -28,7 +29,7 @@ from fastapi import (
     WebSocketDisconnect,
 )
 from fastapi.responses import FileResponse, HTMLResponse
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, ValidationError, field_validator
 
 from .config import GatewayConfig, build_pairing_payload
 from .onebot_bridge import OneBotBridge
@@ -299,6 +300,9 @@ def _parse_local_datetime(raw: str | None) -> datetime:
         dt = datetime.fromisoformat(text)
     except ValueError:
         for fmt in (
+            "%Y-%m-%d %H:%M:%S %z",
+            "%Y-%m-%d %H:%M %z",
+            "%Y-%m-%dT%H:%M:%S%z",
             "%Y年%m月%d日 %H:%M:%S",
             "%Y年%m月%d日 %H:%M",
             "%Y年%m月%d日%H:%M",
@@ -318,6 +322,101 @@ def _parse_local_datetime(raw: str | None) -> datetime:
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=local_tz)
     return dt.replace(microsecond=0)
+
+
+def _extract_health_auto_export_payload(raw_body: dict[str, Any]) -> dict[str, Any]:
+    """Convert Health Auto Export JSON webhook payloads into HealthReportRequest fields."""
+    data_block = raw_body.get("data")
+    if not isinstance(data_block, dict) or not isinstance(data_block.get("metrics"), list):
+        return raw_body
+
+    parsed: dict[str, Any] = {"source": str(raw_body.get("source") or "health_auto_export")}
+    newest_dt: datetime | None = None
+    newest_raw: str | None = None
+
+    def _track_date(raw_date: Any) -> None:
+        nonlocal newest_dt, newest_raw
+        if not isinstance(raw_date, str) or not raw_date.strip():
+            return
+        cand_dt = _parse_local_datetime(raw_date)
+        if newest_dt is None or cand_dt >= newest_dt:
+            newest_dt = cand_dt
+            newest_raw = cand_dt.isoformat(timespec="seconds")
+
+    for metric in data_block["metrics"]:
+        if not isinstance(metric, dict):
+            continue
+        name = str(metric.get("name") or "").strip().lower()
+        units = str(metric.get("units") or "").strip().lower()
+        entries = [e for e in (metric.get("data") or []) if isinstance(e, dict)]
+        if not entries:
+            continue
+        for entry in entries:
+            _track_date(entry.get("date"))
+
+        if name in {"step_count", "steps"}:
+            dated = [(str(e.get("date") or "")[:10], e) for e in entries]
+            latest_day = max((d for d, _ in dated if d), default="")
+            day_entries = [e for d, e in dated if not latest_day or d == latest_day]
+            total = 0.0
+            found = False
+            for e in day_entries:
+                v = _coerce_optional_number(e.get("qty"))
+                if v is not None:
+                    total += v
+                    found = True
+            if found:
+                parsed["steps"] = total
+        elif name in {"active_energy", "active_energy_burned", "active_energy_kcal"}:
+            dated = [(str(e.get("date") or "")[:10], e) for e in entries]
+            latest_day = max((d for d, _ in dated if d), default="")
+            day_entries = [e for d, e in dated if not latest_day or d == latest_day]
+            total = 0.0
+            found = False
+            for e in day_entries:
+                v = _coerce_optional_number(e.get("qty"))
+                if v is not None:
+                    total += (v / 4.184) if units == "kj" else v
+                    found = True
+            if found:
+                parsed["active_energy_kcal"] = total
+        elif name in {"resting_heart_rate", "resting_bpm"}:
+            last = entries[-1]
+            val = _coerce_optional_number(last.get("qty") if last.get("qty") is not None else last.get("Avg"))
+            if val is not None:
+                parsed["resting_bpm"] = val
+        elif name in {"heart_rate", "latest_bpm"}:
+            last = entries[-1]
+            raw_val = last.get("qty")
+            if raw_val is None:
+                raw_val = last.get("Avg") if last.get("Avg") is not None else last.get("Max")
+            val = _coerce_optional_number(raw_val)
+            if val is not None:
+                parsed["latest_bpm"] = val
+        elif name in {"blood_oxygen_saturation", "blood_oxygen", "oxygen_saturation"}:
+            last = entries[-1]
+            val = _coerce_optional_number(last.get("qty"))
+            if val is not None:
+                parsed["blood_oxygen"] = val
+        elif name in {"sleep_analysis", "sleep"}:
+            last = entries[-1]
+            raw_val = (
+                last.get("totalSleep")
+                if last.get("totalSleep") is not None
+                else (last.get("asleep") if last.get("asleep") is not None else last.get("qty"))
+            )
+            val = _coerce_optional_number(raw_val)
+            if val is not None:
+                if "sec" in units or units == "s":
+                    parsed["sleep_seconds"] = val
+                elif "min" in units or units == "m":
+                    parsed["sleep_minutes"] = val
+                else:
+                    parsed["sleep_hours"] = val
+
+    if newest_raw and not parsed.get("recorded_at"):
+        parsed["recorded_at"] = newest_raw
+    return parsed
 
 
 def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
@@ -527,11 +626,29 @@ def create_app(
             "onebot_connected": ob_bridge.connected,
         }
 
+    @app.get("/cert")
+    @app.get("/api/v1/tls-cert")
+    async def download_tls_cert() -> FileResponse:
+        cert_file = Path(config.gateway.data_dir) / "certs" / "server.crt"
+        if not cert_file.is_file():
+            raise HTTPException(status_code=404, detail="TLS certificate not generated")
+        return FileResponse(
+            cert_file,
+            media_type="application/x-x509-ca-cert",
+            filename="yeling-gateway.crt",
+        )
+
     @app.post("/api/v1/health/report")
+    @app.post("/api/v1/health/webhook")
     async def report_health(
-        payload: HealthReportRequest,
+        raw_body: dict[str, Any] = Body(...),
         _: str = Depends(require_token),
     ) -> dict[str, Any]:
+        normalized_body = _extract_health_auto_export_payload(raw_body)
+        try:
+            payload = HealthReportRequest.model_validate(normalized_body)
+        except ValidationError as exc:
+            raise HTTPException(status_code=422, detail=exc.errors()) from exc
         try:
             recorded_dt = _parse_local_datetime(payload.recorded_at)
         except ValueError as exc:
