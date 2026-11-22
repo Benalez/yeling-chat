@@ -267,7 +267,7 @@ def _parse_local_datetime(raw: str | None) -> datetime:
     dt = datetime.fromisoformat(text)
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=local_tz)
-    return dt.astimezone(local_tz).replace(microsecond=0)
+    return dt.replace(microsecond=0)
 
 
 def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
@@ -463,7 +463,12 @@ def create_app(
             same_day_prev: dict[str, Any] = {}
             if existing_pair is not None:
                 prev_data, prev_dt = existing_pair
-                if prev_dt.date() == recorded_dt.date():
+                prev_local_date = (
+                    prev_dt.astimezone(recorded_dt.tzinfo).date()
+                    if recorded_dt.tzinfo is not None and prev_dt.tzinfo is not None
+                    else prev_dt.date()
+                )
+                if prev_local_date == recorded_dt.date():
                     same_day_prev = prev_data
 
             for field_name in HEALTH_CARRY_OVER_FIELDS:
