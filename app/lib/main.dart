@@ -24,6 +24,7 @@ class YelingApp extends StatefulWidget {
 
 class _YelingAppState extends State<YelingApp> {
   late final GatewayClient _gateway;
+  late final YelingThemeController _themeCtrl;
   List<ServerProfile> _profiles = [];
   ServerProfile? _active;
 
@@ -31,6 +32,7 @@ class _YelingAppState extends State<YelingApp> {
   void initState() {
     super.initState();
     _gateway = GatewayClient(store: widget.store);
+    _themeCtrl = YelingThemeController(widget.store);
     _profiles = widget.store.loadProfiles();
     final savedActiveId = widget.store.loadActiveProfileId();
     if (_profiles.isNotEmpty) {
@@ -45,6 +47,7 @@ class _YelingAppState extends State<YelingApp> {
   @override
   void dispose() {
     _gateway.dispose();
+    _themeCtrl.dispose();
     super.dispose();
   }
 
@@ -90,22 +93,31 @@ class _YelingAppState extends State<YelingApp> {
 
   @override
   Widget build(BuildContext context) {
-    return MaterialApp(
-      title: '夜绫',
-      debugShowCheckedModeBanner: false,
-      theme: YelingTheme.lightTheme(),
-      darkTheme: YelingTheme.darkTheme(),
-      themeMode: ThemeMode.system,
-      home: _active == null
-          ? PairingScreen(onSave: _upsertProfile)
-          : ChatScreen(
-              profiles: _profiles,
-              activeProfile: _active!,
-              gateway: _gateway,
-              onSelectProfile: _selectProfile,
-              onUpsertProfile: _upsertProfile,
-              onDeleteProfile: _deleteProfile,
-            ),
+    return YelingThemeScope(
+      controller: _themeCtrl,
+      child: AnimatedBuilder(
+        animation: _themeCtrl,
+        builder: (context, _) {
+          final cfg = _themeCtrl.value;
+          return MaterialApp(
+            title: '夜绫',
+            debugShowCheckedModeBanner: false,
+            theme: YelingTheme.lightTheme(cfg),
+            darkTheme: YelingTheme.darkTheme(cfg),
+            themeMode: cfg.mode.toFlutterThemeMode(),
+            home: _active == null
+                ? PairingScreen(onSave: _upsertProfile)
+                : ChatScreen(
+                    profiles: _profiles,
+                    activeProfile: _active!,
+                    gateway: _gateway,
+                    onSelectProfile: _selectProfile,
+                    onUpsertProfile: _upsertProfile,
+                    onDeleteProfile: _deleteProfile,
+                  ),
+          );
+        },
+      ),
     );
   }
 }

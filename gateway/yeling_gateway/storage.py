@@ -427,3 +427,106 @@ class GatewayStorage:
             if media is None or not Path(media.file_path).is_file():
                 return None
             return media
+
+    def _load_custom_sticker_entries(self) -> list[dict[str, Any]]:
+        row = self._conn.execute(
+            "SELECT value FROM kv WHERE key='custom_stickers'"
+        ).fetchone()
+        if row is None or not str(row["value"]).strip():
+            return []
+        try:
+            raw = json.loads(str(row["value"]))
+        except json.JSONDecodeError:
+            return []
+        if not isinstance(raw, list):
+            return []
+        return [item for item in raw if isinstance(item, dict) and item.get("media_id")]
+
+    def _save_custom_sticker_entries(self, entries: list[dict[str, Any]]) -> None:
+        self._conn.execute(
+            "INSERT INTO kv(key, value) VALUES('custom_stickers', ?) "
+            "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            (json.dumps(entries, ensure_ascii=False),),
+        )
+        self._conn.commit()
+
+    def list_custom_stickers(self) -> list[dict[str, Any]]:
+        with self._lock:
+            result: list[dict[str, Any]] = []
+            seen: set[str] = set()
+            for entry in self._load_custom_sticker_entries():
+                media_id = str(entry.get("media_id", "")).strip()
+                if not media_id or media_id in seen:
+                    continue
+                media = self.get_media(media_id)
+                if media is None or not Path(media.file_path).is_file():
+                    continue
+                seen.add(media_id)
+                result.append(
+                    {
+                        "id": media_id,
+                        "media_id": media_id,
+                        "label": str(entry.get("label") or "").strip(),
+                        "filename": media.filename,
+                        "mime_type": media.mime_type,
+                        "size_bytes": media.size_bytes,
+                        "sha256": media.sha256,
+                        "url": f"/api/v1/media/{media_id}",
+                        "created_at": int(entry.get("created_at") or media.created_at),
+                    }
+                )
+            return result
+
+    def add_custom_sticker(
+        self,
+        *,
+        media: StoredMedia,
+        label: str = "",
+    ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+        clean_label = str(label or "").strip()[:40]
+        now = int(time.time())
+        with self._lock:
+            entries = [
+                e
+                for e in self._load_custom_sticker_entries()
+                if str(e.get("media_id", "")).strip() != media.media_id
+            ]
+            entries.insert(
+                0,
+                {
+                    "media_id": media.media_id,
+                    "label": clean_label,
+                    "created_at": now,
+                },
+            )
+            self._save_custom_sticker_entries(entries)
+            items = self.list_custom_stickers()
+            added = next(
+                (item for item in items if item["media_id"] == media.media_id),
+                {
+                    "id": media.media_id,
+                    "media_id": media.media_id,
+                    "label": clean_label,
+                    "filename": media.filename,
+                    "mime_type": media.mime_type,
+                    "size_bytes": media.size_bytes,
+                    "sha256": media.sha256,
+                    "url": f"/api/v1/media/{media.media_id}",
+                    "created_at": now,
+                },
+            )
+            return items, added
+
+    def delete_custom_sticker(self, sticker_id: str) -> tuple[list[dict[str, Any]], bool]:
+        target = sticker_id.strip()
+        if not target:
+            return self.list_custom_stickers(), False
+        with self._lock:
+            entries = self._load_custom_sticker_entries()
+            filtered = [
+                e for e in entries if str(e.get("media_id", "")).strip() != target
+            ]
+            removed = len(filtered) != len(entries)
+            if removed:
+                self._save_custom_sticker_entries(filtered)
+            return self.list_custom_stickers(), removed

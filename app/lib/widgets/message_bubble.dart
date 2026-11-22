@@ -57,17 +57,16 @@ class MessageBubble extends StatelessWidget {
     final isUser = message.isUser;
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
-    final bubbleColor = isUser
-        ? (isDark ? YelingTheme.userBubbleDark : theme.colorScheme.primary)
-        : (isDark ? YelingTheme.botBubbleDark : Colors.white);
-    final textColor = (isUser || isDark) ? Colors.white : const Color(0xFF1A1C24);
+    final palette = YelingPaletteExtension.of(context);
+    final bubbleColor = isUser ? palette.userBubble : palette.botBubble;
+    final textColor = isUser ? palette.onUserBubble : palette.onBotBubble;
     final timeText = message.createdAt > 0
         ? DateFormat('HH:mm').format(DateTime.fromMillisecondsSinceEpoch(message.createdAt * 1000))
         : '';
 
     return AnimatedContainer(
       duration: const Duration(milliseconds: 280),
-      color: highlighted ? YelingTheme.crimson.withOpacity(0.18) : Colors.transparent,
+      color: highlighted ? palette.accent.withValues(alpha: 0.18) : Colors.transparent,
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
       child: Row(
         mainAxisAlignment: isUser ? MainAxisAlignment.end : MainAxisAlignment.start,
@@ -139,7 +138,7 @@ class MessageBubble extends StatelessWidget {
                                 bottomRight: Radius.circular(isUser ? 4 : 16),
                               ),
                               border: (!isUser && !isDark)
-                                  ? Border.all(color: Colors.black12)
+                                  ? Border.all(color: palette.border)
                                   : null,
                             ),
                             child: Column(
@@ -155,8 +154,8 @@ class MessageBubble extends StatelessWidget {
                                       decoration: BoxDecoration(
                                         color: Colors.black26,
                                         borderRadius: BorderRadius.circular(8),
-                                        border: const Border(
-                                          left: BorderSide(color: YelingTheme.softCrimson, width: 3),
+                                        border: Border(
+                                          left: BorderSide(color: palette.secondary, width: 3),
                                         ),
                                       ),
                                       child: Text(

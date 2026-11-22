@@ -3,7 +3,11 @@ import 'package:flutter/services.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
 import '../models/server_profile.dart';
+import '../models/theme_config.dart';
 import '../services/gateway_client.dart';
+import '../theme/yeling_theme.dart';
+import '../widgets/custom_sticker_sheet.dart';
+import '../widgets/theme_customization_card.dart';
 import '../widgets/yeling_avatar.dart';
 import 'pairing_screen.dart';
 
@@ -60,14 +64,159 @@ class _SettingsScreenState extends State<SettingsScreen> {
   @override
   Widget build(BuildContext context) {
     final active = widget.activeProfile;
+    final themeCtrl = YelingThemeScope.maybeOf(context);
     return Scaffold(
-      appBar: AppBar(title: const Text('连接、朋友共享与推送设置')),
+      appBar: AppBar(title: const Text('连接、朋友共享与外观设置')),
       body: Center(
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 680),
           child: ListView(
             padding: const EdgeInsets.all(16),
             children: [
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text('界面配色自定义', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+                  const SizedBox(height: 10),
+                  if (themeCtrl != null)
+                    ValueListenableBuilder<YelingThemeConfig>(
+                      valueListenable: themeCtrl,
+                      builder: (context, cfg, _) => ThemeCustomizationCard(
+                        config: cfg,
+                        onChanged: (next) => themeCtrl.updateTheme(next),
+                      ),
+                    )
+                  else
+                    ThemeCustomizationCard(
+                      config: const YelingThemeConfig(),
+                      onChanged: (_) {},
+                    ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 14),
+          ListenableBuilder(
+            listenable: widget.gateway,
+            builder: (context, _) {
+              final count = widget.gateway.customStickers.length;
+              return Card(
+                child: Padding(
+                  padding: const EdgeInsets.all(14),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text('我的表情包管理', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+                      const SizedBox(height: 4),
+                      Text(
+                        '已添加 $count 个自定义表情包（支持跨端同步与长按聊天图片收藏）',
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          color: Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.68),
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: FilledButton.tonalIcon(
+                              onPressed: () => pickAndAddCustomStickers(context, widget.gateway),
+                              icon: const Icon(Icons.add_photo_alternate_outlined),
+                              label: const Text('导入新表情包'),
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: OutlinedButton.icon(
+                              onPressed: () {
+                                showModalBottomSheet<void>(
+                                  context: context,
+                                  isScrollControlled: true,
+                                  builder: (ctx) => SafeArea(
+                                    child: SizedBox(
+                                      height: 360,
+                                      child: Column(
+                                        children: [
+                                          Padding(
+                                            padding: const EdgeInsets.fromLTRB(16, 12, 8, 4),
+                                            child: Row(
+                                              children: [
+                                                const Text(
+                                                  '管理自定义表情包',
+                                                  style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
+                                                ),
+                                                const Spacer(),
+                                                IconButton(
+                                                  icon: const Icon(Icons.close),
+                                                  onPressed: () => Navigator.pop(ctx),
+                                                ),
+                                              ],
+                                            ),
+                                          ),
+                                          Expanded(
+                                            child: CustomStickerGrid(
+                                              client: widget.gateway,
+                                              crossAxisCount: MediaQuery.sizeOf(ctx).width >= 680 ? 7 : 5,
+                                              onSelectSticker: (sticker) async {
+                                                final messenger = ScaffoldMessenger.of(context);
+                                                final action = await showDialog<String>(
+                                                  context: ctx,
+                                                  builder: (dlg) => AlertDialog(
+                                                    title: Text(sticker.displayLabel),
+                                                    content: const Text('要将这张表情包发送到当前对话，还是从列表移除？'),
+                                                    actions: [
+                                                      TextButton(
+                                                        onPressed: () => Navigator.pop(dlg, 'cancel'),
+                                                        child: const Text('取消'),
+                                                      ),
+                                                      TextButton(
+                                                        onPressed: () => Navigator.pop(dlg, 'delete'),
+                                                        child: const Text('移除'),
+                                                      ),
+                                                      FilledButton(
+                                                        onPressed: () => Navigator.pop(dlg, 'send'),
+                                                        child: const Text('发送'),
+                                                      ),
+                                                    ],
+                                                  ),
+                                                );
+                                                if (action == 'delete') {
+                                                  await widget.gateway.removeCustomSticker(sticker);
+                                                } else if (action == 'send') {
+                                                  if (ctx.mounted) Navigator.pop(ctx);
+                                                  final ok = await widget.gateway.sendCustomSticker(sticker);
+                                                  if (!mounted) return;
+                                                  messenger.showSnackBar(
+                                                    SnackBar(
+                                                      content: Text(ok ? '已发送表情包' : '发送失败，请检查网络连接'),
+                                                    ),
+                                                  );
+                                                }
+                                              },
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                );
+                              },
+                              icon: const Icon(Icons.collections_outlined),
+                              label: const Text('查看 / 删除'),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            },
+          ),
+          const SizedBox(height: 14),
           ListenableBuilder(
             listenable: widget.gateway,
             builder: (context, _) {

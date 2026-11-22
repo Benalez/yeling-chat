@@ -15,6 +15,7 @@ import '../models/server_profile.dart';
 import '../services/face_catalog.dart';
 import '../services/gateway_client.dart';
 import '../theme/yeling_theme.dart';
+import '../widgets/custom_sticker_sheet.dart';
 import '../widgets/message_bubble.dart';
 import '../widgets/yeling_avatar.dart';
 import 'settings_screen.dart';
@@ -281,12 +282,35 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   }
 
   void _showMessageMenu(ChatMessage msg) {
+    final imageSegs = msg.segments.where((s) => s.type == 'image').toList();
     showModalBottomSheet<void>(
       context: context,
       builder: (ctx) => SafeArea(
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
+            if (imageSegs.isNotEmpty)
+              ListTile(
+                leading: const Icon(Icons.bookmark_add_outlined),
+                title: Text(imageSegs.length > 1 ? '保存图片到表情包 (${imageSegs.length})' : '存为表情包'),
+                onTap: () async {
+                  final messenger = ScaffoldMessenger.of(context);
+                  Navigator.pop(ctx);
+                  var saved = 0;
+                  for (final seg in imageSegs) {
+                    final added = await widget.gateway.addCustomStickerFromSegment(seg);
+                    if (added != null) saved++;
+                  }
+                  if (!mounted) return;
+                  messenger.showSnackBar(
+                    SnackBar(
+                      content: Text(
+                        saved > 0 ? '已保存到自定义表情包（共 $saved 张）' : '保存失败，请检查网络连接',
+                      ),
+                    ),
+                  );
+                },
+              ),
             if (msg.onebotMsgId > 0)
               ListTile(
                 leading: const Icon(Icons.reply),
@@ -522,13 +546,17 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   }
 
   Widget _buildComposer() {
+    final palette = YelingPaletteExtension.of(context);
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     return SafeArea(
       top: false,
       bottom: !_showFaceDrawer && !_showToolsDrawer,
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
-        decoration: const BoxDecoration(
-          border: Border(top: BorderSide(color: Colors.white12)),
+        decoration: BoxDecoration(
+          border: Border(
+            top: BorderSide(color: isDark ? Colors.white12 : Colors.black12),
+          ),
         ),
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.end,
@@ -546,7 +574,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                   ? FilledButton.tonalIcon(
                       style: FilledButton.styleFrom(
                         minimumSize: const Size.fromHeight(44),
-                        backgroundColor: _recording ? YelingTheme.crimson : null,
+                        backgroundColor: _recording ? palette.accent : null,
                       ),
                       onPressed: _toggleRecording,
                       icon: Icon(_recording ? Icons.stop : Icons.mic),
@@ -581,7 +609,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
             ),
             if (!_voiceMode)
               IconButton(
-                icon: const Icon(Icons.send_rounded, color: YelingTheme.softCrimson),
+                icon: Icon(Icons.send_rounded, color: palette.accent),
                 onPressed: () => _sendText(),
               ),
             IconButton(
@@ -598,35 +626,92 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   }
 
   Widget _buildFaceDrawer() {
+    final palette = YelingPaletteExtension.of(context);
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final wide = MediaQuery.sizeOf(context).width >= 680;
     return SafeArea(
       top: false,
-      child: SizedBox(
-        height: 170,
-        child: GridView.builder(
-          padding: const EdgeInsets.all(10),
-          gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-            crossAxisCount: 6,
-            mainAxisSpacing: 6,
-            crossAxisSpacing: 6,
+      child: DefaultTabController(
+        length: 2,
+        child: Container(
+          height: 236,
+          decoration: BoxDecoration(
+            border: Border(
+              top: BorderSide(color: isDark ? Colors.white12 : Colors.black12),
+            ),
           ),
-          itemCount: FaceCatalog.items.length,
-          itemBuilder: (_, i) {
-            final face = FaceCatalog.items[i];
-            return InkWell(
-              borderRadius: BorderRadius.circular(10),
-              onTap: () {
-                _inputCtrl.text = '${_inputCtrl.text}[表情:${face.name}]';
-                _inputCtrl.selection = TextSelection.collapsed(offset: _inputCtrl.text.length);
-              },
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Text(face.emoji, style: const TextStyle(fontSize: 22)),
-                  Text(face.name, style: const TextStyle(fontSize: 10), overflow: TextOverflow.ellipsis),
+          child: Column(
+            children: [
+              TabBar(
+                isScrollable: false,
+                labelColor: palette.accent,
+                indicatorColor: palette.accent,
+                labelStyle: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                tabs: const [
+                  Tab(height: 36, text: '系统表情'),
+                  Tab(height: 36, text: '自定义表情包'),
                 ],
               ),
-            );
-          },
+              Expanded(
+                child: TabBarView(
+                  children: [
+                    GridView.builder(
+                      padding: const EdgeInsets.all(10),
+                      gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                        crossAxisCount: wide ? 10 : 6,
+                        mainAxisSpacing: 6,
+                        crossAxisSpacing: 6,
+                      ),
+                      itemCount: FaceCatalog.items.length,
+                      itemBuilder: (_, i) {
+                        final face = FaceCatalog.items[i];
+                        return InkWell(
+                          borderRadius: BorderRadius.circular(10),
+                          onTap: () {
+                            _inputCtrl.text = '${_inputCtrl.text}[表情:${face.name}]';
+                            _inputCtrl.selection = TextSelection.collapsed(
+                              offset: _inputCtrl.text.length,
+                            );
+                          },
+                          child: Column(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              Text(face.emoji, style: const TextStyle(fontSize: 22)),
+                              Text(
+                                face.name,
+                                style: const TextStyle(fontSize: 10),
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ],
+                          ),
+                        );
+                      },
+                    ),
+                    CustomStickerGrid(
+                      client: widget.gateway,
+                      crossAxisCount: wide ? 8 : 5,
+                      onSelectSticker: (sticker) async {
+                        final messenger = ScaffoldMessenger.of(context);
+                        final replyId = _replyTarget?.onebotMsgId;
+                        final ok = await widget.gateway.sendCustomSticker(
+                          sticker,
+                          replyToMsgId: replyId != null && replyId > 0 ? replyId : null,
+                        );
+                        if (!mounted) return;
+                        if (ok) {
+                          setState(() => _replyTarget = null);
+                        } else {
+                          messenger.showSnackBar(
+                            const SnackBar(content: Text('表情包发送失败，请检查网络或文件')),
+                          );
+                        }
+                      },
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );

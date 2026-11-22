@@ -245,3 +245,87 @@ def test_security_hardening_debug_health_ws_header_and_rate_limit(tmp_path: Path
     with TestClient(pub_app) as pub_client:
         allowed_debug = pub_client.get("/debug", headers={"Host": "frp-cup.com:56670"})
         assert allowed_debug.status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_custom_stickers_crud_ws_and_bot_meme_segments(tmp_path: Path) -> None:
+    cfg = _build_cfg(tmp_path)
+    app = create_app(cfg)
+    headers = {"Authorization": "Bearer secret-test-token"}
+    gif_bytes = b"GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff!\xf9\x04\x01\x00\x00\x00\x00,\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02D\x01\x00;"
+    webp_bytes = b"RIFF\x1a\x00\x00\x00WEBPVP8 \x0e\x00\x00\x000\x01\x00\x9d\x01\x2a\x01\x00\x01\x00\x00\x00\x00\x00"
+
+    with TestClient(app) as client:
+        assert client.get("/api/v1/stickers", headers=headers).json()["stickers"] == []
+
+        bad = client.post(
+            "/api/v1/stickers",
+            headers=headers,
+            files={"file": ("note.txt", b"hello world", "text/plain")},
+        )
+        assert bad.status_code == 400
+
+        with client.websocket_connect("/ws", headers=headers) as ws:
+            _ = ws.receive_json()  # hello
+            up = client.post(
+                "/api/v1/stickers?label=%E5%BC%80%E5%BF%83",
+                headers=headers,
+                files={"file": ("happy.gif", gif_bytes, "image/gif")},
+            )
+            assert up.status_code == 200
+            body = up.json()
+            sticker = body["sticker"]
+            assert sticker["label"] == "开心"
+            assert sticker["mime_type"] == "image/gif"
+            assert len(body["stickers"]) == 1
+
+            ws_frame = ws.receive_json()
+            assert ws_frame["type"] == "stickers_updated"
+            assert len(ws_frame["data"]["stickers"]) == 1
+
+            # Re-sending the same sticker as a chat message works directly via media_id
+            sent = client.post(
+                "/api/v1/messages/send",
+                headers=headers,
+                json={"segments": [{"type": "image", "media_id": sticker["media_id"]}]},
+            )
+            assert sent.status_code == 200
+            msg_seg = sent.json()["message"]["segments"][0]
+            assert msg_seg["type"] == "image"
+            assert msg_seg["media_id"] == sticker["media_id"]
+            assert ws.receive_json()["type"] == "message"
+
+            # Deleting from sticker list keeps underlying chat media intact
+            deleted = client.delete(f"/api/v1/stickers/{sticker['id']}", headers=headers)
+            assert deleted.status_code == 200
+            assert deleted.json()["removed"] is True
+            assert deleted.json()["stickers"] == []
+            ws_del = ws.receive_json()
+            assert ws_del["type"] == "stickers_updated"
+            assert ws_del["data"]["stickers"] == []
+
+            media_res = client.get(msg_seg["url"], headers=headers)
+            assert media_res.status_code == 200
+            assert media_res.content == gif_bytes
+
+        # Inbound bot WebP/GIF meme via OneBot action is stored & served cleanly
+        ob_res = await app.state.bridge.dispatch_action(
+            "send_private_msg",
+            {
+                "user_id": cfg.onebot.user_uin,
+                "message": [
+                    {"type": "text", "data": {"text": "给你一个表情"}},
+                    {
+                        "type": "image",
+                        "data": {"file": "base64://" + base64.b64encode(webp_bytes).decode()},
+                    },
+                ],
+            },
+        )
+        assert ob_res["message_id"] > 0
+        sync_res = client.get("/api/v1/messages/sync?after_seq=0", headers=headers).json()
+        bot_msgs = [m for m in sync_res["messages"] if m["direction"] == "bot"]
+        assert bot_msgs
+        img_seg = next(s for s in bot_msgs[-1]["segments"] if s["type"] == "image")
+        assert img_seg["filename"].endswith(".webp")
+        assert img_seg["mime_type"] == "image/webp"

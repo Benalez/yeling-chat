@@ -10,7 +10,9 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart'
     show databaseFactoryFfi, sqfliteFfiInit;
 
 import '../models/chat_message.dart';
+import '../models/custom_sticker.dart';
 import '../models/server_profile.dart';
+import '../models/theme_config.dart';
 
 class LocalStore {
   LocalStore._(this._prefs, this._db, this._docsDir);
@@ -178,5 +180,31 @@ class LocalStore {
     } else {
       await _prefs.setString(key, version);
     }
+  }
+
+  YelingThemeConfig loadThemeConfig() {
+    return YelingThemeConfig.decode(_prefs.getString('yeling_theme_config_v1'));
+  }
+
+  Future<void> saveThemeConfig(YelingThemeConfig config) async {
+    await _prefs.setString('yeling_theme_config_v1', config.encode());
+  }
+
+  List<CustomSticker> loadCustomStickers() {
+    return CustomSticker.decodeList(_prefs.getString('yeling_custom_stickers_v1'));
+  }
+
+  Future<void> saveCustomStickers(List<CustomSticker> items) async {
+    await _prefs.setString('yeling_custom_stickers_v1', CustomSticker.encodeList(items));
+  }
+
+  Future<File> customStickerFile(String id, String ext) async {
+    final docs = await getApplicationDocumentsDirectory();
+    final safeExt = ext.startsWith('.') ? ext : '.$ext';
+    final dir = Directory(p.join(docs.path, 'yeling_custom_stickers'));
+    if (!await dir.exists()) {
+      await dir.create(recursive: true);
+    }
+    return File(p.join(dir.path, '$id$safeExt'));
   }
 }

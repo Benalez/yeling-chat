@@ -11,6 +11,7 @@ import 'package:web_socket_channel/io.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
 import '../models/chat_message.dart';
+import '../models/custom_sticker.dart';
 import '../models/server_profile.dart';
 import 'local_store.dart';
 import 'pinned_http_client.dart';
@@ -55,6 +56,7 @@ class GatewayClient extends ChangeNotifier {
   final List<ChatMessage> _messages = [];
   final Map<int, ChatMessage> _byOnebotId = {};
   final Set<int> _seenSeqIds = {};
+  final List<CustomSticker> _customStickers = [];
   final StreamController<String> _pokeController = StreamController.broadcast();
 
   bool wsConnected = false;
@@ -70,6 +72,7 @@ class GatewayClient extends ChangeNotifier {
 
   ServerProfile? get profile => _profile;
   List<ChatMessage> get messages => List.unmodifiable(_messages);
+  List<CustomSticker> get customStickers => List.unmodifiable(_customStickers);
   Stream<String> get onPoke => _pokeController.stream;
 
   ChatMessage? findByOnebotId(int? id) => id == null ? null : _byOnebotId[id];
@@ -140,6 +143,9 @@ class GatewayClient extends ChangeNotifier {
     lastReadSeqId = profile.lastReadSeqId;
 
     await _loadCachedAvatars(profile.id);
+    _customStickers
+      ..clear()
+      ..addAll(store.loadCustomStickers());
     final cached = await store.loadMessages(profile.id, limit: 250);
     for (final msg in cached) {
       _insertLocalMessage(msg, persist: false);
@@ -201,6 +207,7 @@ class GatewayClient extends ChangeNotifier {
     if (_disposed || _profile == null || _manualDisconnect) return;
     _ensureHttpClient();
     await syncMessages();
+    await syncStickers();
     _openWebSocket();
   }
 
@@ -276,6 +283,8 @@ class GatewayClient extends ChangeNotifier {
       } else if (type == 'profile_updated' && data is Map<String, dynamic>) {
         _syncAvatarsFromPayload(data);
         notifyListeners();
+      } else if (type == 'stickers_updated' && data is Map<String, dynamic>) {
+        _mergeRemoteStickersPayload(data);
       } else if (type == 'status' && data is Map<String, dynamic>) {
         onebotConnected = data['onebot_connected'] == true;
         notifyListeners();
@@ -732,6 +741,221 @@ class GatewayClient extends ChangeNotifier {
       headers: _authHeaders,
     );
     return jsonDecode(res.body) as Map<String, dynamic>;
+  }
+
+  Future<bool> syncStickers() async {
+    final prof = _profile;
+    final client = _httpClient;
+    if (prof == null || client == null) return false;
+    try {
+      final res = await client.get(
+        Uri.parse('${prof.httpBaseUrl}/api/v1/stickers'),
+        headers: _authHeaders,
+      );
+      if (res.statusCode != 200) return false;
+      final body = jsonDecode(res.body) as Map<String, dynamic>;
+      await _mergeRemoteStickersPayload(body);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> _mergeRemoteStickersPayload(Map<String, dynamic> payload) async {
+    final raw = payload['stickers'];
+    if (raw is! List) return;
+    final existingByKey = <String, CustomSticker>{};
+    for (final s in _customStickers) {
+      if (s.mediaId.isNotEmpty) existingByKey[s.mediaId] = s;
+      if (s.id.isNotEmpty) existingByKey[s.id] = s;
+    }
+
+    final merged = <CustomSticker>[];
+    final seenRemote = <String>{};
+    for (final item in raw.whereType<Map<String, dynamic>>()) {
+      var parsed = CustomSticker.fromJson(item);
+      if (parsed.mediaId.isEmpty && parsed.id.isEmpty) continue;
+      final key = parsed.mediaId.isNotEmpty ? parsed.mediaId : parsed.id;
+      if (!seenRemote.add(key)) continue;
+      final prev = existingByKey[key] ?? existingByKey[parsed.id];
+      if (prev != null && prev.localPath.isNotEmpty) {
+        parsed = parsed.copyWith(localPath: prev.localPath);
+      }
+      merged.add(parsed);
+    }
+
+    // Preserve any offline/local-only stickers that do not have a gateway mediaId yet.
+    final localUnsynced = _customStickers
+        .where((s) => s.mediaId.isEmpty && s.localPath.isNotEmpty)
+        .toList();
+    _customStickers
+      ..clear()
+      ..addAll(localUnsynced)
+      ..addAll(merged);
+    await store.saveCustomStickers(_customStickers);
+    notifyListeners();
+  }
+
+  Future<CustomSticker?> addCustomStickerFromFile(
+    File sourceFile, {
+    String label = '',
+  }) async {
+    if (!await sourceFile.exists()) return null;
+    final rawExt = p.extension(sourceFile.path).toLowerCase();
+    final ext = rawExt.isNotEmpty ? rawExt : '.png';
+    final localId = _uuid.v4().replaceAll('-', '');
+    final permFile = await store.customStickerFile(localId, ext);
+    await sourceFile.copy(permFile.path);
+
+    final resolvedLabel = label.trim().isNotEmpty
+        ? label.trim()
+        : p.basenameWithoutExtension(sourceFile.path).trim();
+    final nowSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    final filename = p.basename(sourceFile.path).trim().isNotEmpty
+        ? p.basename(sourceFile.path).trim()
+        : 'sticker$ext';
+
+    var sticker = CustomSticker(
+      id: localId,
+      label: resolvedLabel,
+      localPath: permFile.path,
+      filename: filename,
+      createdAt: nowSec,
+    );
+
+    final prof = _profile;
+    if (prof != null) {
+      _ensureHttpClient();
+      try {
+        final uri = Uri.parse('${prof.httpBaseUrl}/api/v1/stickers').replace(
+          queryParameters: {
+            if (resolvedLabel.isNotEmpty) 'label': resolvedLabel,
+          },
+        );
+        final req = http.MultipartRequest('POST', uri);
+        req.headers.addAll(_authHeaders);
+        req.files.add(await http.MultipartFile.fromPath('file', permFile.path, filename: filename));
+        final streamed = await _httpClient!.send(req);
+        final res = await http.Response.fromStream(streamed);
+        if (res.statusCode == 200) {
+          final body = jsonDecode(res.body) as Map<String, dynamic>;
+          final created = body['sticker'];
+          if (created is Map<String, dynamic>) {
+            sticker = CustomSticker.fromJson(created).copyWith(localPath: permFile.path);
+          }
+          _customStickers.removeWhere(
+            (s) => s.id == sticker.id || (sticker.mediaId.isNotEmpty && s.mediaId == sticker.mediaId),
+          );
+          _customStickers.insert(0, sticker);
+          await _mergeRemoteStickersPayload(body);
+          return sticker;
+        }
+      } catch (_) {}
+    }
+
+    _customStickers.insert(0, sticker);
+    await store.saveCustomStickers(_customStickers);
+    notifyListeners();
+    return sticker;
+  }
+
+  Future<CustomSticker?> addCustomStickerFromSegment(
+    MessageSegment seg, {
+    String label = '',
+  }) async {
+    final cached = await getOrFetchMediaFile(seg);
+    if (cached == null) return null;
+    final fallbackLabel = label.trim().isNotEmpty
+        ? label.trim()
+        : p.basenameWithoutExtension(seg.filename);
+    return addCustomStickerFromFile(cached, label: fallbackLabel);
+  }
+
+  Future<bool> removeCustomSticker(CustomSticker sticker) async {
+    _customStickers.removeWhere(
+      (s) => s.id == sticker.id || (sticker.mediaId.isNotEmpty && s.mediaId == sticker.mediaId),
+    );
+    await store.saveCustomStickers(_customStickers);
+    notifyListeners();
+
+    if (sticker.localPath.isNotEmpty) {
+      try {
+        final f = File(sticker.localPath);
+        if (await f.exists()) {
+          await f.delete();
+        }
+      } catch (_) {}
+    }
+
+    final prof = _profile;
+    final targetId = sticker.mediaId.isNotEmpty ? sticker.mediaId : sticker.id;
+    if (prof != null && _httpClient != null && targetId.isNotEmpty) {
+      try {
+        await _httpClient!.delete(
+          Uri.parse('${prof.httpBaseUrl}/api/v1/stickers/$targetId'),
+          headers: _authHeaders,
+        );
+      } catch (_) {}
+    }
+    return true;
+  }
+
+  Future<File?> ensureStickerFile(CustomSticker sticker) async {
+    if (sticker.localPath.isNotEmpty) {
+      final f = File(sticker.localPath);
+      if (await f.exists() && await f.length() > 0) {
+        return f;
+      }
+    }
+    if (sticker.mediaId.isEmpty) return null;
+    final seg = MessageSegment(
+      type: 'image',
+      mediaId: sticker.mediaId,
+      url: sticker.url.isNotEmpty ? sticker.url : '/api/v1/media/${sticker.mediaId}',
+      filename: sticker.filename.isNotEmpty ? sticker.filename : '${sticker.mediaId}.png',
+      mimeType: sticker.mimeType,
+    );
+    return getOrFetchMediaFile(seg);
+  }
+
+  Future<bool> sendCustomSticker(
+    CustomSticker sticker, {
+    int? replyToMsgId,
+  }) async {
+    if (sticker.mediaId.isNotEmpty) {
+      await sendSegments(
+        [
+          MessageSegment(
+            type: 'image',
+            mediaId: sticker.mediaId,
+            url: sticker.url.isNotEmpty ? sticker.url : '/api/v1/media/${sticker.mediaId}',
+            filename: sticker.filename,
+            mimeType: sticker.mimeType,
+          ),
+        ],
+        replyToMsgId: replyToMsgId,
+      );
+      return true;
+    }
+
+    final file = await ensureStickerFile(sticker);
+    if (file == null) return false;
+    final uploaded = await uploadMediaFile(file, kind: 'image');
+    if (uploaded == null) return false;
+
+    final idx = _customStickers.indexWhere((s) => s.id == sticker.id);
+    if (idx != -1) {
+      _customStickers[idx] = _customStickers[idx].copyWith(
+        mediaId: uploaded.mediaId,
+        url: uploaded.url,
+        filename: uploaded.filename,
+        mimeType: uploaded.mimeType,
+      );
+      await store.saveCustomStickers(_customStickers);
+      notifyListeners();
+    }
+    await sendSegments([uploaded], replyToMsgId: replyToMsgId);
+    return true;
   }
 
   @override

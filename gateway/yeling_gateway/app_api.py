@@ -557,6 +557,47 @@ def create_app(
         await ws_manager.broadcast({"type": "profile_updated", "data": payload})
         return {"ok": True, **payload}
 
+    @app.get("/api/v1/stickers")
+    async def list_stickers(_: str = Depends(require_token)) -> dict[str, Any]:
+        return {"ok": True, "stickers": store.list_custom_stickers()}
+
+    @app.post("/api/v1/stickers")
+    async def upload_sticker(
+        file: UploadFile = File(...),
+        label: str = Query(default=""),
+        _: str = Depends(require_token),
+    ) -> dict[str, Any]:
+        raw = await file.read()
+        if not raw:
+            raise HTTPException(status_code=400, detail="Empty upload")
+        if len(raw) > MAX_UPLOAD_BYTES:
+            raise HTTPException(status_code=413, detail="File exceeds 25MB limit")
+        if not _looks_like_image(raw, file.content_type or ""):
+            raise HTTPException(status_code=400, detail="Sticker must be an image file")
+        stored = store.save_media_bytes(
+            data=raw,
+            kind="image",
+            filename=file.filename or "sticker.png",
+            mime_type=file.content_type or "",
+        )
+        items, added = store.add_custom_sticker(media=stored, label=label)
+        await ws_manager.broadcast(
+            {"type": "stickers_updated", "data": {"stickers": items}}
+        )
+        return {"ok": True, "sticker": added, "stickers": items}
+
+    @app.delete("/api/v1/stickers/{sticker_id}")
+    async def delete_sticker(
+        sticker_id: str,
+        _: str = Depends(require_token),
+    ) -> dict[str, Any]:
+        items, removed = store.delete_custom_sticker(sticker_id)
+        if removed:
+            await ws_manager.broadcast(
+                {"type": "stickers_updated", "data": {"stickers": items}}
+            )
+        return {"ok": True, "removed": removed, "stickers": items}
+
     @app.get("/api/v1/pairing")
     async def pairing_info(
         request: Request,
