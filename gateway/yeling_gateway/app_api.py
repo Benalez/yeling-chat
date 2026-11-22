@@ -8,6 +8,7 @@ from datetime import datetime
 import json
 import logging
 import math
+import re
 import secrets
 import time
 from contextlib import asynccontextmanager
@@ -74,7 +75,13 @@ def _coerce_optional_number(value: Any) -> float | None:
         text = value.strip()
         if not text or text.lower() in {"none", "null", "n/a", "--"}:
             return None
-        num = float(text)
+        cleaned = text.replace(",", "")
+        match = re.match(
+            r"^\s*([-+]?\d+(?:\.\d+)?)\s*(?:步|bpm|次/分|次|小时|h|分钟|min|m|秒|s|千卡|kcal|%)?\s*$",
+            cleaned,
+            re.IGNORECASE,
+        )
+        num = float(match.group(1)) if match else float(cleaned)
     else:
         raise ValueError(f"Unsupported numeric value: {value!r}")
     if not math.isfinite(num):
@@ -287,7 +294,27 @@ def _parse_local_datetime(raw: str | None) -> datetime:
     text = raw.strip()
     if text.endswith("Z"):
         text = text[:-1] + "+00:00"
-    dt = datetime.fromisoformat(text)
+    dt: datetime | None = None
+    try:
+        dt = datetime.fromisoformat(text)
+    except ValueError:
+        for fmt in (
+            "%Y年%m月%d日 %H:%M:%S",
+            "%Y年%m月%d日 %H:%M",
+            "%Y年%m月%d日%H:%M",
+            "%Y/%m/%d %H:%M:%S",
+            "%Y/%m/%d %H:%M",
+            "%Y-%m-%d %H:%M:%S",
+            "%Y-%m-%d %H:%M",
+        ):
+            try:
+                dt = datetime.strptime(text, fmt)
+                break
+            except ValueError:
+                continue
+    if dt is None:
+        logger.warning("Unrecognized recorded_at %r, using current local time", raw)
+        return datetime.now().astimezone().replace(microsecond=0)
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=local_tz)
     return dt.replace(microsecond=0)
@@ -510,6 +537,13 @@ def create_app(
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=f"Invalid recorded_at: {exc}") from exc
 
+        spo2_val: float | None = None
+        if payload.blood_oxygen is not None:
+            raw_spo2 = float(payload.blood_oxygen)
+            if 0 < raw_spo2 <= 1.0:
+                raw_spo2 *= 100.0
+            spo2_val = round(raw_spo2, 1)
+
         incoming: dict[str, Any] = {
             "steps": int(round(payload.steps)) if payload.steps is not None else None,
             "sleep_hours": _normalize_sleep_hours(payload),
@@ -519,7 +553,7 @@ def create_app(
             "active_energy_kcal": round(payload.active_energy_kcal, 1)
             if payload.active_energy_kcal is not None
             else None,
-            "blood_oxygen": round(payload.blood_oxygen, 1) if payload.blood_oxygen is not None else None,
+            "blood_oxygen": spo2_val,
         }
 
         async with health_lock:

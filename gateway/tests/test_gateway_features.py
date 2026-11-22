@@ -217,6 +217,23 @@ def test_health_report_normalization_merge_and_mirror(tmp_path: Path) -> None:
         assert latest.status_code == 200
         assert latest.json()["health"] == n_health
 
+        localized = client.post(
+            "/api/v1/health/report",
+            headers=headers,
+            json={
+                "recorded_at": "2026年11月24日 20:05",
+                "steps": "4,520 步",
+                "latest_bpm": "88 次/分",
+                "blood_oxygen": 0.98,
+            },
+        )
+        assert localized.status_code == 200
+        l_health = localized.json()["health"]
+        assert l_health["steps"] == 4520
+        assert l_health["latest_bpm"] == 88.0
+        assert l_health["blood_oxygen"] == 98.0
+        assert l_health["date"] == "2026-11-24"
+
 
 def test_security_hardening_debug_health_ws_header_and_rate_limit(tmp_path: Path) -> None:
     cfg = _build_cfg(tmp_path)
