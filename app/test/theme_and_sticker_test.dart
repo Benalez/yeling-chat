@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:yeling_chat/models/custom_sticker.dart';
 import 'package:yeling_chat/models/theme_config.dart';
+import 'package:yeling_chat/screens/chat_screen.dart';
 import 'package:yeling_chat/theme/yeling_theme.dart';
 import 'package:yeling_chat/widgets/theme_customization_card.dart';
 
@@ -105,5 +106,41 @@ void main() {
     await tester.pumpAndSettle();
     expect(current.presetId, 'crimson_rose');
     expect(current.mode, AppThemeModeOption.system);
+  });
+
+  test('shouldReportBackgroundLifecycle separates mobile and desktop cleanly', () {
+    expect(
+      shouldReportBackgroundLifecycle(AppLifecycleState.resumed, isDesktop: false),
+      isFalse,
+    );
+    expect(
+      shouldReportBackgroundLifecycle(AppLifecycleState.inactive, isDesktop: false),
+      isTrue,
+    );
+    expect(
+      shouldReportBackgroundLifecycle(AppLifecycleState.hidden, isDesktop: false),
+      isTrue,
+    );
+    expect(
+      shouldReportBackgroundLifecycle(AppLifecycleState.paused, isDesktop: false),
+      isTrue,
+    );
+
+    expect(
+      shouldReportBackgroundLifecycle(AppLifecycleState.resumed, isDesktop: true),
+      isFalse,
+    );
+    expect(
+      shouldReportBackgroundLifecycle(AppLifecycleState.inactive, isDesktop: true),
+      isFalse,
+    );
+    expect(
+      shouldReportBackgroundLifecycle(AppLifecycleState.hidden, isDesktop: true),
+      isTrue,
+    );
+    expect(
+      shouldReportBackgroundLifecycle(AppLifecycleState.paused, isDesktop: true),
+      isTrue,
+    );
   });
 }

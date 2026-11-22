@@ -156,24 +156,47 @@ class MobileConnectionManager:
     """Tracks connected mobile app WebSockets and broadcasts live frames."""
 
     def __init__(self) -> None:
-        self._clients: set[WebSocket] = set()
+        self._clients: dict[WebSocket, dict[str, Any]] = {}
         self._lock = asyncio.Lock()
 
-    async def connect(self, ws: WebSocket) -> None:
+    async def connect(self, ws: WebSocket, *, foreground: bool = True) -> None:
         await ws.accept()
         async with self._lock:
-            self._clients.add(ws)
+            self._clients[ws] = {
+                "foreground": bool(foreground),
+                "last_seen": time.monotonic(),
+            }
 
     async def disconnect(self, ws: WebSocket) -> None:
         async with self._lock:
-            self._clients.discard(ws)
+            self._clients.pop(ws, None)
+
+    def mark_activity(self, ws: WebSocket) -> None:
+        state = self._clients.get(ws)
+        if state is not None:
+            state["last_seen"] = time.monotonic()
+
+    def set_foreground(self, ws: WebSocket, foreground: bool) -> None:
+        state = self._clients.get(ws)
+        if state is not None:
+            state["foreground"] = bool(foreground)
+            state["last_seen"] = time.monotonic()
 
     def active_count(self) -> int:
         return len(self._clients)
 
+    def foreground_count(self, *, stale_seconds: float = 25.0) -> int:
+        now = time.monotonic()
+        return sum(
+            1
+            for state in self._clients.values()
+            if state.get("foreground", True)
+            and (stale_seconds <= 0 or (now - float(state.get("last_seen", now))) <= stale_seconds)
+        )
+
     async def broadcast(self, payload: dict[str, Any]) -> None:
         async with self._lock:
-            targets = list(self._clients)
+            targets = list(self._clients.keys())
         stale: list[WebSocket] = []
         for ws in targets:
             try:
@@ -183,7 +206,7 @@ class MobileConnectionManager:
         if stale:
             async with self._lock:
                 for ws in stale:
-                    self._clients.discard(ws)
+                    self._clients.pop(ws, None)
 
 
 def _token_matches(expected: str, given: str | None) -> bool:
@@ -316,13 +339,55 @@ def create_app(
     health_lock = asyncio.Lock()
     health_file = Path(config.gateway.data_dir) / "health.json"
 
+    pending_push_msgs: list[StoredMessage] = []
+    pending_push_task: asyncio.Task[None] | None = None
+
+    def _cancel_pending_push() -> None:
+        nonlocal pending_push_task
+        if pending_push_task is not None and not pending_push_task.done():
+            pending_push_task.cancel()
+        pending_push_task = None
+        pending_push_msgs.clear()
+
+    def _format_coalesced_push_body(batch: list[StoredMessage]) -> str:
+        texts = [m.plain_text.strip() for m in batch if m.plain_text.strip()]
+        if texts:
+            merged = "\n".join(texts[-3:])
+            return format_notification_body(
+                merged,
+                batch[-1].segments,
+                show_preview=config.push.notify_preview,
+            )
+        last = batch[-1]
+        return format_notification_body(
+            last.plain_text,
+            last.segments,
+            show_preview=config.push.notify_preview,
+        )
+
+    async def _flush_pending_push(delay_seconds: float) -> None:
+        nonlocal pending_push_task
+        try:
+            if delay_seconds > 0:
+                await asyncio.sleep(delay_seconds)
+            if ws_manager.foreground_count() == 0 and pending_push_msgs and pusher.is_configured():
+                batch = list(pending_push_msgs)
+                pending_push_msgs.clear()
+                body = _format_coalesced_push_body(batch)
+                await pusher.notify(title=config.onebot.bot_nickname, body=body)
+            else:
+                pending_push_msgs.clear()
+        except asyncio.CancelledError:
+            pass
+        finally:
+            pending_push_task = None
+
     async def handle_bot_message(msg: StoredMessage) -> None:
+        nonlocal pending_push_task
         await ws_manager.broadcast({"type": "message", "data": msg.to_app_dict()})
-        if ws_manager.active_count() == 0 and pusher.is_configured():
+        if ws_manager.foreground_count() == 0 and pusher.is_configured():
             grace = max(0.0, float(config.push.offline_grace_seconds))
-            if grace > 0:
-                await asyncio.sleep(grace)
-            if ws_manager.active_count() == 0:
+            if grace <= 0:
                 body = format_notification_body(
                     msg.plain_text,
                     msg.segments,
@@ -331,10 +396,14 @@ def create_app(
                 asyncio.create_task(
                     pusher.notify(title=config.onebot.bot_nickname, body=body)
                 )
+                return
+            pending_push_msgs.append(msg)
+            if pending_push_task is None or pending_push_task.done():
+                pending_push_task = asyncio.create_task(_flush_pending_push(grace))
 
     async def handle_poke(event_data: dict[str, Any]) -> None:
         await ws_manager.broadcast({"type": "poke", "data": event_data})
-        if ws_manager.active_count() == 0 and pusher.is_configured():
+        if ws_manager.foreground_count() == 0 and pusher.is_configured():
             asyncio.create_task(
                 pusher.notify(
                     title=config.onebot.bot_nickname,
@@ -741,7 +810,11 @@ def create_app(
             return
         auth_limiter.reset(key)
 
-        await ws_manager.connect(websocket)
+        fg_param = (websocket.query_params.get("foreground") or "1").strip().lower()
+        init_fg = fg_param not in {"0", "false", "no"}
+        await ws_manager.connect(websocket, foreground=init_fg)
+        if init_fg:
+            _cancel_pending_push()
         try:
             await websocket.send_json(
                 {
@@ -753,14 +826,21 @@ def create_app(
                 raw = await websocket.receive_json()
                 if not isinstance(raw, dict):
                     continue
+                ws_manager.mark_activity(websocket)
                 msg_type = str(raw.get("type", "")).lower()
                 if msg_type == "ping":
                     await websocket.send_json(
                         {"type": "pong", "ts": raw.get("ts")}
                     )
+                elif msg_type == "presence":
+                    fg = bool(raw.get("foreground", False))
+                    ws_manager.set_foreground(websocket, fg)
+                    if fg:
+                        _cancel_pending_push()
                 elif msg_type == "ack_read":
                     seq = int(raw.get("seq_id") or 0)
                     store.set_read_seq_id(seq)
+                    _cancel_pending_push()
                 elif msg_type == "poke":
                     if ob_bridge.connected:
                         await ob_bridge.send_user_poke()

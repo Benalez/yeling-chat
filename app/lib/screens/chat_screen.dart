@@ -20,6 +20,21 @@ import '../widgets/message_bubble.dart';
 import '../widgets/yeling_avatar.dart';
 import 'settings_screen.dart';
 
+/// Returns true when the app lifecycle transition puts the client out of active
+/// view and should allow offline push delivery (Bark/ntfy).
+bool shouldReportBackgroundLifecycle(
+  AppLifecycleState state, {
+  required bool isDesktop,
+}) {
+  if (state == AppLifecycleState.resumed) {
+    return false;
+  }
+  if (state == AppLifecycleState.inactive) {
+    return !isDesktop;
+  }
+  return true;
+}
+
 class ChatScreen extends StatefulWidget {
   const ChatScreen({
     super.key,
@@ -126,7 +141,9 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
-      widget.gateway.syncMessages();
+      widget.gateway.setAppForeground(true);
+    } else if (shouldReportBackgroundLifecycle(state, isDesktop: _isDesktop)) {
+      widget.gateway.setAppForeground(false);
     }
   }
 

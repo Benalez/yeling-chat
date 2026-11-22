@@ -11,7 +11,14 @@ import pytest
 from fastapi.testclient import TestClient
 
 from yeling_gateway.app_api import create_app
-from yeling_gateway.config import AuthConfig, GatewayConfig, GatewayServerConfig, OneBotConfig
+from yeling_gateway.config import (
+    AuthConfig,
+    GatewayConfig,
+    GatewayServerConfig,
+    OneBotConfig,
+    PushConfig,
+)
+from yeling_gateway.push_service import OfflinePushService
 
 
 def _build_cfg(tmp_path: Path) -> GatewayConfig:
@@ -329,3 +336,76 @@ async def test_custom_stickers_crud_ws_and_bot_meme_segments(tmp_path: Path) -> 
         img_seg = next(s for s in bot_msgs[-1]["segments"] if s["type"] == "image")
         assert img_seg["filename"].endswith(".webp")
         assert img_seg["mime_type"] == "image/webp"
+
+
+class _FakePushService(OfflinePushService):
+    def __init__(self, config: PushConfig) -> None:
+        super().__init__(config)
+        self.calls: list[tuple[str, str]] = []
+
+    def is_configured(self) -> bool:
+        return True
+
+    async def notify(self, *, title: str, body: str) -> dict[str, object]:
+        self.calls.append((title, body))
+        return {"ok": True}
+
+
+@pytest.mark.asyncio
+async def test_ws_presence_background_triggers_coalesced_push(tmp_path: Path) -> None:
+    cfg = _build_cfg(tmp_path)
+    cfg.push = PushConfig(
+        bark_url="https://api.day.app/testdevicekey",
+        offline_grace_seconds=0.08,
+        notify_preview=True,
+    )
+    fake_push = _FakePushService(cfg.push)
+    app = create_app(cfg, push_service=fake_push)
+
+    with TestClient(app) as client:
+        with client.websocket_connect("/ws?token=secret-test-token") as ws:
+            assert ws.receive_json()["type"] == "hello"
+
+            # App reports background while socket still lingers before OS suspends it.
+            ws.send_json({"type": "presence", "foreground": False})
+            ws.send_json({"type": "ping", "ts": 1})
+            assert ws.receive_json()["type"] == "pong"
+
+            await app.state.bridge.dispatch_action(
+                "send_private_msg",
+                {
+                    "user_id": cfg.onebot.user_uin,
+                    "message": [{"type": "text", "data": {"text": "我在呢"}}],
+                },
+            )
+            await app.state.bridge.dispatch_action(
+                "send_private_msg",
+                {
+                    "user_id": cfg.onebot.user_uin,
+                    "message": [{"type": "text", "data": {"text": "别急呀"}}],
+                },
+            )
+            assert ws.receive_json()["type"] == "message"
+            assert ws.receive_json()["type"] == "message"
+
+            await asyncio.sleep(0.25)
+            assert len(fake_push.calls) == 1
+            assert fake_push.calls[0][0] == "夜绫"
+            assert "我在呢" in fake_push.calls[0][1]
+            assert "别急呀" in fake_push.calls[0][1]
+
+            # Returning to foreground cancels/suppresses further push notifications.
+            ws.send_json({"type": "presence", "foreground": True})
+            ws.send_json({"type": "ping", "ts": 2})
+            assert ws.receive_json()["type"] == "pong"
+
+            await app.state.bridge.dispatch_action(
+                "send_private_msg",
+                {
+                    "user_id": cfg.onebot.user_uin,
+                    "message": [{"type": "text", "data": {"text": "看见啦"}}],
+                },
+            )
+            assert ws.receive_json()["type"] == "message"
+            await asyncio.sleep(0.18)
+            assert len(fake_push.calls) == 1

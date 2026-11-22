@@ -51,7 +51,11 @@ class GatewayClient extends ChangeNotifier {
 
   bool _disposed = false;
   bool _manualDisconnect = false;
+  bool _isForeground = true;
+  bool _pausedInBackground = false;
   int _reconnectAttempt = 0;
+
+  bool get _isMobile => !kIsWeb && (Platform.isIOS || Platform.isAndroid);
 
   final List<ChatMessage> _messages = [];
   final Map<int, ChatMessage> _byOnebotId = {};
@@ -130,6 +134,8 @@ class GatewayClient extends ChangeNotifier {
     await disconnect();
     _profile = profile;
     _manualDisconnect = false;
+    _isForeground = true;
+    _pausedInBackground = false;
     _reconnectAttempt = 0;
     connectionError = null;
     botAvatarBytes = null;
@@ -175,6 +181,7 @@ class GatewayClient extends ChangeNotifier {
 
   Future<void> disconnect() async {
     _manualDisconnect = true;
+    _pausedInBackground = false;
     _pingTimer?.cancel();
     _reconnectTimer?.cancel();
     _typingTimer?.cancel();
@@ -189,6 +196,51 @@ class GatewayClient extends ChangeNotifier {
     wsConnected = false;
     isTyping = false;
     notifyListeners();
+  }
+
+  void _sendPresenceFrame(bool foreground) {
+    final ws = _ws;
+    if (ws == null) return;
+    try {
+      ws.sink.add(jsonEncode({'type': 'presence', 'foreground': foreground}));
+    } catch (_) {}
+  }
+
+  /// Syncs mobile/desktop foreground state so the gateway routes offline pushes
+  /// (Bark/ntfy) as soon as iOS suspends the app without closing its TCP socket.
+  Future<void> setAppForeground(bool foreground) async {
+    _isForeground = foreground;
+    if (foreground) {
+      _pausedInBackground = false;
+      _sendPresenceFrame(true);
+      if (_ws == null && !_disposed && _profile != null && !_manualDisconnect) {
+        _openWebSocket();
+      }
+      await syncMessages();
+      return;
+    }
+
+    _sendPresenceFrame(false);
+    if (!_isMobile) return;
+
+    _pausedInBackground = true;
+    _pingTimer?.cancel();
+    _reconnectTimer?.cancel();
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    if (_disposed || _isForeground || !_pausedInBackground) return;
+
+    final sub = _wsSub;
+    _wsSub = null;
+    final ws = _ws;
+    _ws = null;
+    await sub?.cancel();
+    try {
+      await ws?.sink.close();
+    } catch (_) {}
+    if (wsConnected) {
+      wsConnected = false;
+      notifyListeners();
+    }
   }
 
   void _ensureHttpClient() {
@@ -213,11 +265,17 @@ class GatewayClient extends ChangeNotifier {
 
   void _openWebSocket() {
     final prof = _profile;
-    if (_disposed || prof == null || _manualDisconnect) return;
+    if (_disposed || prof == null || _manualDisconnect || _pausedInBackground) return;
     _ensureHttpClient();
 
     try {
-      final wsUri = Uri.parse(prof.wsUrl);
+      final rawWsUri = Uri.parse(prof.wsUrl);
+      final wsUri = rawWsUri.replace(
+        queryParameters: {
+          ...rawWsUri.queryParameters,
+          'foreground': _isForeground ? '1' : '0',
+        },
+      );
       _ws = IOWebSocketChannel.connect(
         wsUri,
         headers: _authHeaders,
@@ -253,11 +311,12 @@ class GatewayClient extends ChangeNotifier {
   }
 
   void _scheduleReconnect() {
-    if (_disposed || _manualDisconnect || _profile == null) return;
+    if (_disposed || _manualDisconnect || _pausedInBackground || _profile == null) return;
     if (_reconnectTimer?.isActive == true) return;
     final secs = (_reconnectAttempt < 4) ? (1 << _reconnectAttempt) : 12;
     _reconnectAttempt++;
     _reconnectTimer = Timer(Duration(seconds: secs), () async {
+      if (_disposed || _manualDisconnect || _pausedInBackground) return;
       await syncMessages();
       _openWebSocket();
     });
@@ -272,6 +331,9 @@ class GatewayClient extends ChangeNotifier {
       if (type == 'hello' && data is Map<String, dynamic>) {
         wsConnected = true;
         _reconnectAttempt = 0;
+        if (!_isForeground) {
+          _sendPresenceFrame(false);
+        }
         connectionError = null;
         onebotConnected = data['onebot_connected'] == true;
         _syncAvatarsFromPayload(data);
