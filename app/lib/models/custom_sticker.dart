@@ -42,8 +42,6 @@ class CustomSticker {
 
   String get displayLabel {
     if (label.trim().isNotEmpty) return label.trim();
-    final inferred = semanticName;
-    if (inferred.isNotEmpty) return inferred;
     if (filename.trim().isNotEmpty) return filename.trim();
     return isGif ? 'GIF 表情' : '表情包';
   }

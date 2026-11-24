@@ -242,7 +242,7 @@ void main() {
       senderUin: '2',
       receiverUin: '1',
       senderName: '我',
-      segments: const [
+      segments: [
         MessageSegment(
           type: 'image',
           mediaId: 'm1',
