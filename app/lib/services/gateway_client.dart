@@ -71,7 +71,6 @@ class GatewayClient extends ChangeNotifier {
   int _demoReplyIndex = 0;
   PushSettings _demoPushSettings = const PushSettings();
 
-  bool get _isMobile => !kIsWeb && (Platform.isIOS || Platform.isAndroid);
   bool get isDemoMode => _profile?.isDemo == true;
 
   final List<ChatMessage> _messages = [];

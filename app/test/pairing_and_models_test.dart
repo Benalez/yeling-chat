@@ -235,7 +235,7 @@ void main() {
     expect(sticker.isGif, isTrue);
     expect(sticker.semanticName, '摸摸头');
 
-    final msg = ChatMessage(
+    const msg = ChatMessage(
       seqId: 9,
       onebotMsgId: 100009,
       direction: 'user',
