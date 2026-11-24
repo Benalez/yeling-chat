@@ -1,0 +1,105 @@
+import type { MessageSegment, PushSettings } from "./types";
+
+export interface PendingPushItem {
+  plain_text: string;
+  segments: MessageSegment[];
+}
+
+export function isPushConfigured(cfg: PushSettings): boolean {
+  return Boolean(
+    cfg.bark_url.trim() || (cfg.ntfy_url.trim() && cfg.ntfy_topic.trim())
+  );
+}
+
+export function formatNotificationBody(
+  plainText: string,
+  segments: MessageSegment[],
+  showPreview: boolean
+): string {
+  if (!showPreview) return "发来了一条新消息";
+  const text = plainText.trim();
+  if (text) {
+    return text.length > 120 ? `${text.slice(0, 120)}...` : text;
+  }
+  const kinds = segments.map((s) => String(s.type ?? ""));
+  if (kinds.includes("image")) return "[图片]";
+  if (kinds.includes("record")) return "[语音]";
+  if (kinds.includes("face")) return "[表情]";
+  if (kinds.includes("poke")) return "戳了戳你";
+  if (kinds.includes("video")) return "[视频]";
+  if (kinds.includes("file")) return "[文件]";
+  return "发来了一条新消息";
+}
+
+export function formatCoalescedPushBody(
+  batch: PendingPushItem[],
+  showPreview: boolean
+): string {
+  if (batch.length === 0) return "发来了一条新消息";
+  const texts = batch.map((m) => m.plain_text.trim()).filter(Boolean);
+  const last = batch[batch.length - 1];
+  if (texts.length > 0) {
+    const merged = texts.slice(-3).join("\n");
+    return formatNotificationBody(merged, last.segments, showPreview);
+  }
+  return formatNotificationBody(last.plain_text, last.segments, showPreview);
+}
+
+export async function sendPushNotification(
+  cfg: PushSettings,
+  title: string,
+  body: string,
+  fetchFn: typeof fetch = fetch
+): Promise<Record<string, unknown>> {
+  const results: Record<string, unknown> = {};
+
+  const barkBase = cfg.bark_url.trim().replace(/\/+$/, "");
+  if (barkBase) {
+    const payload: Record<string, unknown> = {
+      title,
+      body,
+      group: cfg.bark_group.trim() || "astrchat",
+      sound: cfg.bark_sound.trim() || "minuet",
+      isArchive: 1,
+    };
+    if (cfg.app_url_scheme.trim()) {
+      payload.url = cfg.app_url_scheme.trim();
+    }
+    try {
+      const resp = await fetchFn(barkBase, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      results.bark = { ok: resp.ok, status: resp.status };
+    } catch (err) {
+      results.bark = { ok: false, error: String(err) };
+    }
+  }
+
+  const ntfyBase = cfg.ntfy_url.trim().replace(/\/+$/, "");
+  const ntfyTopic = cfg.ntfy_topic.trim().replace(/^\/+|\/+$/g, "");
+  if (ntfyBase && ntfyTopic) {
+    const target = `${ntfyBase}/${ntfyTopic}`;
+    const asciiTitle = title.replace(/[^\x20-\x7e]/g, "") || "AstrChat";
+    const headers: Record<string, string> = {
+      Title: asciiTitle,
+      Tags: "speech_balloon",
+    };
+    if (cfg.app_url_scheme.trim()) {
+      headers.Click = cfg.app_url_scheme.trim();
+    }
+    try {
+      const resp = await fetchFn(target, {
+        method: "POST",
+        headers,
+        body,
+      });
+      results.ntfy = { ok: resp.ok, status: resp.status };
+    } catch (err) {
+      results.ntfy = { ok: false, error: String(err) };
+    }
+  }
+
+  return results;
+}

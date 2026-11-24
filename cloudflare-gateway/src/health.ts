@@ -1,0 +1,455 @@
+import type { HealthRecord } from "./types";
+
+const HEALTH_CARRY_OVER_FIELDS: (keyof HealthRecord)[] = [
+  "steps",
+  "sleep_hours",
+  "resting_bpm",
+  "heart_bpm",
+  "latest_bpm",
+  "active_energy_kcal",
+  "blood_oxygen",
+];
+
+export function coerceOptionalNumber(value: unknown): number | null {
+  if (value === null || value === undefined) return null;
+  if (typeof value === "boolean") {
+    throw new Error("Boolean value is not valid for numeric health metrics");
+  }
+  let num: number;
+  if (typeof value === "number") {
+    num = value;
+  } else if (typeof value === "string") {
+    const text = value.trim();
+    if (!text || ["none", "null", "n/a", "--"].includes(text.toLowerCase())) {
+      return null;
+    }
+    const cleaned = text.replace(/,/g, "");
+    const match = cleaned.match(
+      /^\s*([-+]?\d+(?:\.\d+)?)\s*(?:步|bpm|次\/分|次|小时|h|分钟|min|m|秒|s|千卡|kcal|%)?\s*$/i
+    );
+    num = Number(match ? match[1] : cleaned);
+  } else {
+    throw new Error(`Unsupported numeric value: ${String(value)}`);
+  }
+  if (!Number.isFinite(num)) {
+    throw new Error("Health metric must be finite");
+  }
+  return num;
+}
+
+function pad2(n: number): string {
+  return String(n).padStart(2, "0");
+}
+
+function formatOffsetIso(date: Date, tzOffsetMinutes = 480): string {
+  // Default to UTC+8 when no timezone offset is supplied by the caller
+  const shifted = new Date(date.getTime() + tzOffsetMinutes * 60_000);
+  const sign = tzOffsetMinutes >= 0 ? "+" : "-";
+  const absMin = Math.abs(tzOffsetMinutes);
+  const oh = pad2(Math.floor(absMin / 60));
+  const om = pad2(absMin % 60);
+  return (
+    `${shifted.getUTCFullYear()}-${pad2(shifted.getUTCMonth() + 1)}-${pad2(shifted.getUTCDate())}` +
+    `T${pad2(shifted.getUTCHours())}:${pad2(shifted.getUTCMinutes())}:${pad2(shifted.getUTCSeconds())}` +
+    `${sign}${oh}:${om}`
+  );
+}
+
+export function parseRecordedAt(raw: unknown): { iso: string; dateStr: string } {
+  if (typeof raw !== "string" || !raw.trim()) {
+    const iso = formatOffsetIso(new Date());
+    return { iso, dateStr: iso.slice(0, 10) };
+  }
+  const text = raw.trim();
+
+  // Explicit ISO with offset: e.g. 2026-11-22T20:56:23+08:00 or 2026-11-22 20:56:23 +0800
+  const isoWithTz = text.match(
+    /^(\d{4})[-/](\d{1,2})[-/](\d{1,2})[T ](\d{1,2}):(\d{2})(?::(\d{2}))?(?:\.\d+)?\s*([Zz]|[+-]\d{2}:?\d{2})$/
+  );
+  if (isoWithTz) {
+    const [, y, mo, d, h, mi, s = "00", tzRaw] = isoWithTz;
+    let tz = tzRaw.toUpperCase();
+    if (tz === "Z") {
+      tz = "+00:00";
+    } else if (/^[+-]\d{4}$/.test(tz)) {
+      tz = `${tz.slice(0, 3)}:${tz.slice(3)}`;
+    }
+    const dateStr = `${y}-${pad2(Number(mo))}-${pad2(Number(d))}`;
+    return {
+      iso: `${dateStr}T${pad2(Number(h))}:${pad2(Number(mi))}:${pad2(Number(s))}${tz}`,
+      dateStr,
+    };
+  }
+
+  // Chinese or naive local formats: 2026年11月22日 20:56(:23) or 2026-11-22 20:56
+  const localMatch = text.match(
+    /^(\d{4})(?:年|[-/])(\d{1,2})(?:月|[-/])(\d{1,2})日?\s*[T ]?(\d{1,2}):(\d{2})(?::(\d{2}))?$/
+  );
+  if (localMatch) {
+    const [, y, mo, d, h, mi, s = "00"] = localMatch;
+    const dateStr = `${y}-${pad2(Number(mo))}-${pad2(Number(d))}`;
+    return {
+      iso: `${dateStr}T${pad2(Number(h))}:${pad2(Number(mi))}:${pad2(Number(s))}+08:00`,
+      dateStr,
+    };
+  }
+
+  // Date only: 2026-11-22
+  const dateOnly = text.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})$/);
+  if (dateOnly) {
+    const [, y, mo, d] = dateOnly;
+    const dateStr = `${y}-${pad2(Number(mo))}-${pad2(Number(d))}`;
+    return { iso: `${dateStr}T00:00:00+08:00`, dateStr };
+  }
+
+  const parsed = Date.parse(text);
+  if (!Number.isNaN(parsed)) {
+    const iso = formatOffsetIso(new Date(parsed));
+    return { iso, dateStr: iso.slice(0, 10) };
+  }
+
+  const fallback = formatOffsetIso(new Date());
+  return { iso: fallback, dateStr: fallback.slice(0, 10) };
+}
+
+function extractHealthAutoExportPayload(rawBody: Record<string, unknown>): Record<string, unknown> {
+  const dataBlock = rawBody.data as Record<string, unknown> | undefined;
+  if (!dataBlock || typeof dataBlock !== "object" || !Array.isArray(dataBlock.metrics)) {
+    return rawBody;
+  }
+
+  const parsed: Record<string, unknown> = {
+    source: typeof rawBody.source === "string" && rawBody.source.trim()
+      ? rawBody.source.trim()
+      : "health_auto_export",
+  };
+  let newestIso = "";
+
+  const trackDate = (rawDate: unknown) => {
+    if (typeof rawDate !== "string" || !rawDate.trim()) return;
+    const { iso } = parseRecordedAt(rawDate);
+    if (!newestIso || iso >= newestIso) {
+      newestIso = iso;
+    }
+  };
+
+  for (const metricRaw of dataBlock.metrics) {
+    if (!metricRaw || typeof metricRaw !== "object") continue;
+    const metric = metricRaw as Record<string, unknown>;
+    const name = String(metric.name ?? "").trim().toLowerCase();
+    const units = String(metric.units ?? "").trim().toLowerCase();
+    const entries = (Array.isArray(metric.data) ? metric.data : []).filter(
+      (e): e is Record<string, unknown> => Boolean(e && typeof e === "object")
+    );
+    if (entries.length === 0) continue;
+
+    for (const entry of entries) trackDate(entry.date);
+
+    if (name === "step_count" || name === "steps") {
+      const dated = entries.map((e) => ({ day: String(e.date ?? "").slice(0, 10), e }));
+      const latestDay = dated.map((d) => d.day).filter(Boolean).sort().at(-1) ?? "";
+      const dayEntries = dated.filter((d) => !latestDay || d.day === latestDay).map((d) => d.e);
+      let total = 0;
+      let found = false;
+      for (const e of dayEntries) {
+        const v = coerceOptionalNumber(e.qty);
+        if (v !== null) {
+          total += v;
+          found = true;
+        }
+      }
+      if (found) parsed.steps = total;
+    } else if (name === "active_energy" || name === "active_energy_burned" || name === "active_energy_kcal") {
+      const dated = entries.map((e) => ({ day: String(e.date ?? "").slice(0, 10), e }));
+      const latestDay = dated.map((d) => d.day).filter(Boolean).sort().at(-1) ?? "";
+      const dayEntries = dated.filter((d) => !latestDay || d.day === latestDay).map((d) => d.e);
+      let total = 0;
+      let found = false;
+      for (const e of dayEntries) {
+        const v = coerceOptionalNumber(e.qty);
+        if (v !== null) {
+          total += units === "kj" ? v / 4.184 : v;
+          found = true;
+        }
+      }
+      if (found) parsed.active_energy_kcal = total;
+    } else if (name === "resting_heart_rate" || name === "resting_bpm") {
+      const last = entries[entries.length - 1];
+      const v = coerceOptionalNumber(last.qty !== undefined ? last.qty : last.Avg);
+      if (v !== null) parsed.resting_bpm = v;
+    } else if (name === "heart_rate" || name === "latest_bpm") {
+      const last = entries[entries.length - 1];
+      const rawVal = last.qty !== undefined ? last.qty : last.Avg !== undefined ? last.Avg : last.Max;
+      const v = coerceOptionalNumber(rawVal);
+      if (v !== null) parsed.latest_bpm = v;
+    } else if (name === "blood_oxygen_saturation" || name === "blood_oxygen" || name === "oxygen_saturation") {
+      const last = entries[entries.length - 1];
+      const v = coerceOptionalNumber(last.qty);
+      if (v !== null) parsed.blood_oxygen = v;
+    } else if (name === "sleep_analysis" || name === "sleep") {
+      const last = entries[entries.length - 1];
+      const rawVal =
+        last.totalSleep !== undefined
+          ? last.totalSleep
+          : last.asleep !== undefined
+            ? last.asleep
+            : last.qty;
+      const v = coerceOptionalNumber(rawVal);
+      if (v !== null) {
+        if (units.includes("sec") || units === "s") {
+          parsed.sleep_seconds = v;
+        } else if (units.includes("min") || units === "m") {
+          parsed.sleep_minutes = v;
+        } else {
+          parsed.sleep_hours = v;
+        }
+      }
+    }
+  }
+
+  if (newestIso && !parsed.recorded_at) {
+    parsed.recorded_at = newestIso;
+  }
+  return parsed;
+}
+
+const KEY_MAP: Record<string, string> = {
+  steps: "steps",
+  stepcount: "steps",
+  步数: "steps",
+  sleephours: "sleep_hours",
+  sleepminutes: "sleep_minutes",
+  sleepseconds: "sleep_seconds",
+  totalsleep: "sleep_hours",
+  asleep: "sleep_hours",
+  asleephours: "sleep_hours",
+  sleep: "sleep_hours",
+  sleepanalysis: "sleep_hours",
+  睡眠: "sleep_hours",
+  睡眠时长: "sleep_hours",
+  restingbpm: "resting_bpm",
+  restingheartrate: "resting_bpm",
+  静息心率: "resting_bpm",
+  heartbpm: "heart_bpm",
+  latestbpm: "latest_bpm",
+  heartrate: "latest_bpm",
+  bpm: "latest_bpm",
+  心率: "latest_bpm",
+  activeenergykcal: "active_energy_kcal",
+  activeenergy: "active_energy_kcal",
+  activeenergyburned: "active_energy_kcal",
+  calories: "active_energy_kcal",
+  活动能量: "active_energy_kcal",
+  bloodoxygen: "blood_oxygen",
+  bloodoxygensaturation: "blood_oxygen",
+  oxygensaturation: "blood_oxygen",
+  spo2: "blood_oxygen",
+  血氧: "blood_oxygen",
+  血氧饱和度: "blood_oxygen",
+};
+
+const DATE_KEYS = new Set(["recordedat", "date", "timestamp", "time", "day", "updatedat"]);
+
+export function extractGenericHealthPayload(rawAny: unknown): Record<string, unknown> {
+  let target = rawAny;
+  if (Array.isArray(target)) {
+    const dicts = target.filter((i): i is Record<string, unknown> => Boolean(i && typeof i === "object" && !Array.isArray(i)));
+    if (dicts.length === 0) return {};
+    dicts.sort((a, b) => String(a.date ?? a.recorded_at ?? "").localeCompare(String(b.date ?? b.recorded_at ?? "")));
+    target = dicts[dicts.length - 1];
+  }
+
+  if (!target || typeof target !== "object" || Array.isArray(target)) {
+    return {};
+  }
+
+  const obj = target as Record<string, unknown>;
+  const dataBlock = obj.data;
+  if (dataBlock && typeof dataBlock === "object" && !Array.isArray(dataBlock) && Array.isArray((dataBlock as Record<string, unknown>).metrics)) {
+    return extractHealthAutoExportPayload(obj);
+  }
+
+  let candidate: Record<string, unknown> = { ...obj };
+  for (const wrapperKey of ["payload", "summary", "metrics", "health"]) {
+    const nested = candidate[wrapperKey];
+    if (nested && typeof nested === "object" && !Array.isArray(nested)) {
+      const rest = { ...candidate };
+      delete rest[wrapperKey];
+      candidate = { ...(nested as Record<string, unknown>), ...rest };
+    }
+  }
+  for (const listKey of ["days", "records", "entries", "data"]) {
+    const seq = candidate[listKey];
+    if (Array.isArray(seq)) {
+      const dicts = seq.filter((i): i is Record<string, unknown> => Boolean(i && typeof i === "object" && !Array.isArray(i)));
+      if (dicts.length > 0) {
+        dicts.sort((a, b) => String(a.date ?? a.recorded_at ?? "").localeCompare(String(b.date ?? b.recorded_at ?? "")));
+        candidate = { ...candidate, ...dicts[dicts.length - 1] };
+      }
+    }
+  }
+
+  if (Array.isArray(candidate.metrics)) {
+    const rest = { ...candidate };
+    delete rest.metrics;
+    return extractHealthAutoExportPayload({ data: { metrics: candidate.metrics }, ...rest });
+  }
+
+  const normKey = (k: string) => k.trim().toLowerCase().replace(/[^a-z0-9\u4e00-\u9fff]/g, "");
+  const flat: Record<string, unknown> = {};
+
+  for (const [k, v] of Object.entries(candidate)) {
+    const nk = normKey(k);
+    if (k === "source" && typeof v === "string" && v.trim()) {
+      flat.source = v.trim();
+    } else if (DATE_KEYS.has(nk) && typeof v === "string" && v.trim() && !("recorded_at" in flat)) {
+      flat.recorded_at = v.trim();
+    } else if (nk in KEY_MAP) {
+      const targetKey = KEY_MAP[nk];
+      let val: unknown = v;
+      if (v && typeof v === "object" && !Array.isArray(v)) {
+        const vo = v as Record<string, unknown>;
+        val =
+          vo.totalSleep ??
+          vo.asleep_hours ??
+          vo.asleep ??
+          vo.hours ??
+          vo.qty ??
+          vo.Avg ??
+          vo.avg ??
+          vo.value;
+      } else if (Array.isArray(v) && v.length > 0) {
+        const last = v[v.length - 1];
+        if (last && typeof last === "object" && !Array.isArray(last)) {
+          const lo = last as Record<string, unknown>;
+          val = lo.qty ?? lo.value ?? lo.Avg;
+        } else {
+          val = last;
+        }
+      }
+      if (val !== undefined && val !== null && !(targetKey in flat)) {
+        flat[targetKey] = val;
+      }
+    }
+  }
+  return flat;
+}
+
+function roundTo(n: number, digits: number): number {
+  const factor = 10 ** digits;
+  return Math.round(n * factor) / factor;
+}
+
+function normalizeSleepHours(raw: {
+  sleep_hours: number | null;
+  sleep_minutes: number | null;
+  sleep_seconds: number | null;
+}): number | null {
+  if (raw.sleep_seconds !== null) return roundTo(raw.sleep_seconds / 3600, 2);
+  if (raw.sleep_minutes !== null) return roundTo(raw.sleep_minutes / 60, 2);
+  if (raw.sleep_hours !== null) {
+    if (raw.sleep_hours > 300) return roundTo(raw.sleep_hours / 3600, 2);
+    if (raw.sleep_hours > 24) return roundTo(raw.sleep_hours / 60, 2);
+    return roundTo(raw.sleep_hours, 2);
+  }
+  return null;
+}
+
+function assertRange(name: string, val: number | null, min: number, max: number, strictMin = false): void {
+  if (val === null) return;
+  if ((strictMin ? val <= min : val < min) || val > max) {
+    throw new Error(`${name} out of valid range: ${val}`);
+  }
+}
+
+export async function gunzipIfNeeded(bytes: Uint8Array, contentEncoding: string): Promise<Uint8Array> {
+  const isGzip =
+    contentEncoding.toLowerCase().includes("gzip") ||
+    (bytes.length >= 2 && bytes[0] === 0x1f && bytes[1] === 0x8b);
+  if (!isGzip) return bytes;
+
+  const ds = new DecompressionStream("gzip");
+  const writer = ds.writable.getWriter();
+  await writer.write(bytes);
+  await writer.close();
+  const out = await new Response(ds.readable).arrayBuffer();
+  return new Uint8Array(out);
+}
+
+export function normalizeAndMergeHealth(
+  rawAny: unknown,
+  existing: HealthRecord | null
+): { isTestPing: boolean; health: HealthRecord | null } {
+  const flat = extractGenericHealthPayload(rawAny);
+
+  const steps = coerceOptionalNumber(flat.steps);
+  const sleep_hours = coerceOptionalNumber(flat.sleep_hours);
+  const sleep_minutes = coerceOptionalNumber(flat.sleep_minutes);
+  const sleep_seconds = coerceOptionalNumber(flat.sleep_seconds);
+  const resting_bpm = coerceOptionalNumber(flat.resting_bpm);
+  const heart_bpm = coerceOptionalNumber(flat.heart_bpm);
+  const latest_bpm = coerceOptionalNumber(flat.latest_bpm);
+  const active_energy_kcal = coerceOptionalNumber(flat.active_energy_kcal);
+  const blood_oxygen = coerceOptionalNumber(flat.blood_oxygen);
+
+  assertRange("steps", steps, 0, 500_000);
+  assertRange("sleep_hours", sleep_hours, 0, 864_000);
+  assertRange("sleep_minutes", sleep_minutes, 0, 14_400);
+  assertRange("sleep_seconds", sleep_seconds, 0, 864_000);
+  assertRange("resting_bpm", resting_bpm, 0, 300, true);
+  assertRange("heart_bpm", heart_bpm, 0, 300, true);
+  assertRange("latest_bpm", latest_bpm, 0, 300, true);
+  assertRange("active_energy_kcal", active_energy_kcal, 0, 100_000);
+  assertRange("blood_oxygen", blood_oxygen, 0, 100);
+
+  const hasAnyMetric = [
+    steps,
+    sleep_hours,
+    sleep_minutes,
+    sleep_seconds,
+    resting_bpm,
+    heart_bpm,
+    latest_bpm,
+    active_energy_kcal,
+    blood_oxygen,
+  ].some((v) => v !== null);
+
+  if (!hasAnyMetric) {
+    return { isTestPing: true, health: null };
+  }
+
+  const { iso, dateStr } = parseRecordedAt(flat.recorded_at);
+  let spo2Val: number | null = null;
+  if (blood_oxygen !== null) {
+    const scaled = blood_oxygen > 0 && blood_oxygen <= 1.0 ? blood_oxygen * 100 : blood_oxygen;
+    spo2Val = roundTo(scaled, 1);
+  }
+
+  const incoming: Partial<HealthRecord> = {
+    steps: steps !== null ? Math.round(steps) : undefined,
+    sleep_hours: normalizeSleepHours({ sleep_hours, sleep_minutes, sleep_seconds }) ?? undefined,
+    resting_bpm: resting_bpm !== null ? roundTo(resting_bpm, 1) : undefined,
+    heart_bpm: heart_bpm !== null ? roundTo(heart_bpm, 1) : undefined,
+    latest_bpm: latest_bpm !== null ? roundTo(latest_bpm, 1) : undefined,
+    active_energy_kcal: active_energy_kcal !== null ? roundTo(active_energy_kcal, 1) : undefined,
+    blood_oxygen: spo2Val ?? undefined,
+  };
+
+  const merged: HealthRecord = {
+    recorded_at: iso,
+    date: dateStr,
+    source: typeof flat.source === "string" && flat.source.trim() ? flat.source.trim() : "ios_shortcut",
+  };
+
+  const sameDayPrev = existing && existing.date === dateStr ? existing : null;
+  for (const field of HEALTH_CARRY_OVER_FIELDS) {
+    const val = incoming[field];
+    if (val !== undefined) {
+      (merged as unknown as Record<string, unknown>)[field] = val;
+    } else if (sameDayPrev && sameDayPrev[field] !== undefined) {
+      (merged as unknown as Record<string, unknown>)[field] = sameDayPrev[field];
+    }
+  }
+
+  return { isTestPing: false, health: merged };
+}

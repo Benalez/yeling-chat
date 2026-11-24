@@ -12,6 +12,8 @@ import 'package:web_socket_channel/web_socket_channel.dart';
 
 import '../models/chat_message.dart';
 import '../models/custom_sticker.dart';
+import '../models/push_settings.dart';
+import '../models/quick_action.dart';
 import '../models/server_profile.dart';
 import 'local_store.dart';
 import 'pinned_http_client.dart';
@@ -21,23 +23,32 @@ class GatewayCheckResult {
     required this.ok,
     required this.onebotConnected,
     this.botName = '',
+    this.userName = '',
     this.tlsSha256 = '',
     this.pushConfigured = false,
+    this.bridgeConnected = false,
+    this.gatewayMode = '',
+    this.quickActions = const [],
     this.error = '',
   });
 
   final bool ok;
   final bool onebotConnected;
   final String botName;
+  final String userName;
   final String tlsSha256;
   final bool pushConfigured;
+  final bool bridgeConnected;
+  final String gatewayMode;
+  final List<QuickAction> quickActions;
   final String error;
 }
 
 class GatewayClient extends ChangeNotifier {
-  GatewayClient({required this.store});
+  GatewayClient({required this.store, this.onProfileSynced});
 
   final LocalStore store;
+  final Future<void> Function(ServerProfile updated)? onProfileSynced;
   final _uuid = const Uuid();
 
   ServerProfile? _profile;
@@ -65,6 +76,9 @@ class GatewayClient extends ChangeNotifier {
 
   bool wsConnected = false;
   bool onebotConnected = false;
+  bool bridgeConnected = false;
+  bool pushConfigured = false;
+  String gatewayMode = '';
   bool isTyping = false;
   int latestSeqId = 0;
   int lastReadSeqId = 0;
@@ -85,9 +99,14 @@ class GatewayClient extends ChangeNotifier {
     final host = Uri.tryParse(prof.httpBaseUrl)?.host;
     final raw = createPinnedHttpClient(expectedPin: prof.tlsSha256, allowedHost: host);
     final client = IOClient(raw);
+    final headers = <String, String>{
+      'Authorization': 'Bearer ${prof.accessToken}',
+      if (prof.cleanRoomId != 'default') 'X-Room-ID': prof.cleanRoomId,
+    };
     try {
       final healthRes = await client.get(
         Uri.parse('${prof.httpBaseUrl}/api/v1/health'),
+        headers: prof.cleanRoomId != 'default' ? {'X-Room-ID': prof.cleanRoomId} : null,
       );
       if (healthRes.statusCode != 200) {
         return GatewayCheckResult(
@@ -98,7 +117,7 @@ class GatewayClient extends ChangeNotifier {
       }
       final profRes = await client.get(
         Uri.parse('${prof.httpBaseUrl}/api/v1/profile'),
-        headers: {'Authorization': 'Bearer ${prof.accessToken}'},
+        headers: headers,
       );
       if (profRes.statusCode == 401) {
         return const GatewayCheckResult(
@@ -118,9 +137,13 @@ class GatewayClient extends ChangeNotifier {
       return GatewayCheckResult(
         ok: true,
         onebotConnected: body['onebot_connected'] == true,
-        botName: (body['bot_name'] ?? '夜绫').toString(),
+        bridgeConnected: body['bridge_connected'] == true,
+        botName: (body['bot_name'] ?? 'AI 伙伴').toString(),
+        userName: (body['user_name'] ?? '我').toString(),
         tlsSha256: (body['tls_sha256'] ?? '').toString(),
         pushConfigured: body['push_configured'] == true,
+        gatewayMode: (body['gateway_mode'] ?? '').toString(),
+        quickActions: QuickAction.parseList(body['quick_actions']),
       );
     } catch (e) {
       return GatewayCheckResult(ok: false, onebotConnected: false, error: '$e');
@@ -253,6 +276,8 @@ class GatewayClient extends ChangeNotifier {
 
   Map<String, String> get _authHeaders => {
         'Authorization': 'Bearer ${_profile?.accessToken ?? ''}',
+        if ((_profile?.cleanRoomId ?? 'default') != 'default')
+          'X-Room-ID': _profile!.cleanRoomId,
       };
 
   Future<void> _connectAndSync() async {
@@ -274,6 +299,7 @@ class GatewayClient extends ChangeNotifier {
         queryParameters: {
           ...rawWsUri.queryParameters,
           'foreground': _isForeground ? '1' : '0',
+          if (prof.cleanRoomId != 'default') 'room': prof.cleanRoomId,
         },
       );
       _ws = IOWebSocketChannel.connect(
@@ -335,7 +361,7 @@ class GatewayClient extends ChangeNotifier {
           _sendPresenceFrame(false);
         }
         connectionError = null;
-        onebotConnected = data['onebot_connected'] == true;
+        _applyRemoteProfileMeta(data);
         _syncAvatarsFromPayload(data);
         final serverSeq = (data['latest_seq_id'] as num?)?.toInt() ?? 0;
         if (serverSeq > latestSeqId) {
@@ -343,12 +369,16 @@ class GatewayClient extends ChangeNotifier {
         }
         notifyListeners();
       } else if (type == 'profile_updated' && data is Map<String, dynamic>) {
+        _applyRemoteProfileMeta(data);
         _syncAvatarsFromPayload(data);
         notifyListeners();
       } else if (type == 'stickers_updated' && data is Map<String, dynamic>) {
         _mergeRemoteStickersPayload(data);
       } else if (type == 'status' && data is Map<String, dynamic>) {
         onebotConnected = data['onebot_connected'] == true;
+        if (data.containsKey('bridge_connected')) {
+          bridgeConnected = data['bridge_connected'] == true;
+        }
         notifyListeners();
       } else if (type == 'typing' && data is Map<String, dynamic>) {
         final active = data['typing'] == true;
@@ -381,7 +411,7 @@ class GatewayClient extends ChangeNotifier {
           }
         }
       } else if (type == 'poke' && data is Map<String, dynamic>) {
-        final sender = (data['sender_name'] ?? _profile?.botName ?? '夜绫').toString();
+        final sender = (data['sender_name'] ?? _profile?.botName ?? 'AI 伙伴').toString();
         _pokeController.add('$sender 戳了戳你');
         _insertLocalMessage(
           ChatMessage(
@@ -803,6 +833,140 @@ class GatewayClient extends ChangeNotifier {
       headers: _authHeaders,
     );
     return jsonDecode(res.body) as Map<String, dynamic>;
+  }
+
+  void _applyRemoteProfileMeta(Map<String, dynamic> data) {
+    onebotConnected = data['onebot_connected'] == true;
+    if (data.containsKey('bridge_connected')) {
+      bridgeConnected = data['bridge_connected'] == true;
+    }
+    if (data.containsKey('push_configured')) {
+      pushConfigured = data['push_configured'] == true;
+    }
+    if (data.containsKey('gateway_mode')) {
+      gatewayMode = (data['gateway_mode'] ?? '').toString();
+    }
+
+    final prof = _profile;
+    if (prof == null) return;
+    final remoteBot = (data['bot_name'] ?? '').toString().trim();
+    final remoteUser = (data['user_name'] ?? '').toString().trim();
+    final remoteActions = data.containsKey('quick_actions')
+        ? QuickAction.parseList(data['quick_actions'], fallbackToDefaults: false)
+        : null;
+
+    var changed = false;
+    var updated = prof;
+    if (remoteBot.isNotEmpty && remoteBot != prof.botName) {
+      updated = updated.copyWith(botName: remoteBot);
+      changed = true;
+    }
+    if (remoteUser.isNotEmpty && remoteUser != prof.userName) {
+      updated = updated.copyWith(userName: remoteUser);
+      changed = true;
+    }
+    if (remoteActions != null) {
+      final oldJson = jsonEncode(prof.quickActions.map((e) => e.toJson()).toList());
+      final newJson = jsonEncode(remoteActions.map((e) => e.toJson()).toList());
+      if (oldJson != newJson) {
+        updated = updated.copyWith(quickActions: remoteActions);
+        changed = true;
+      }
+    }
+    if (changed) {
+      _profile = updated;
+      onProfileSynced?.call(updated);
+    }
+  }
+
+  Future<ServerProfile?> updateRemoteProfile({
+    String? botName,
+    String? userName,
+    List<QuickAction>? quickActions,
+  }) async {
+    final prof = _profile;
+    if (prof == null) return null;
+    _ensureHttpClient();
+    try {
+      final payload = <String, dynamic>{
+        if (botName != null && botName.trim().isNotEmpty) 'bot_name': botName.trim(),
+        if (userName != null && userName.trim().isNotEmpty) 'user_name': userName.trim(),
+        if (quickActions != null) 'quick_actions': quickActions.map((e) => e.toJson()).toList(),
+      };
+      final res = await _httpClient!.put(
+        Uri.parse('${prof.httpBaseUrl}/api/v1/profile'),
+        headers: {..._authHeaders, 'Content-Type': 'application/json'},
+        body: jsonEncode(payload),
+      );
+      if (res.statusCode != 200) return null;
+      final body = jsonDecode(res.body) as Map<String, dynamic>;
+      _applyRemoteProfileMeta(body);
+      notifyListeners();
+      return _profile;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<PushSettings?> fetchPushSettings() async {
+    final prof = _profile;
+    if (prof == null) return null;
+    _ensureHttpClient();
+    try {
+      final res = await _httpClient!.get(
+        Uri.parse('${prof.httpBaseUrl}/api/v1/settings/push'),
+        headers: _authHeaders,
+      );
+      if (res.statusCode != 200) return null;
+      final body = jsonDecode(res.body) as Map<String, dynamic>;
+      final rawPush = body['push'];
+      if (rawPush is Map<String, dynamic>) {
+        pushConfigured = body['push_configured'] == true;
+        notifyListeners();
+        return PushSettings.fromJson(rawPush);
+      }
+      return null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<bool> updatePushSettings(PushSettings settings) async {
+    final prof = _profile;
+    if (prof == null) return false;
+    _ensureHttpClient();
+    try {
+      final res = await _httpClient!.put(
+        Uri.parse('${prof.httpBaseUrl}/api/v1/settings/push'),
+        headers: {..._authHeaders, 'Content-Type': 'application/json'},
+        body: jsonEncode(settings.toJson()),
+      );
+      if (res.statusCode != 200) return false;
+      final body = jsonDecode(res.body) as Map<String, dynamic>;
+      pushConfigured = body['push_configured'] == true;
+      notifyListeners();
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<Map<String, dynamic>?> fetchLatestHealth() async {
+    final prof = _profile;
+    if (prof == null) return null;
+    _ensureHttpClient();
+    try {
+      final res = await _httpClient!.get(
+        Uri.parse('${prof.httpBaseUrl}/api/v1/health/report'),
+        headers: _authHeaders,
+      );
+      if (res.statusCode != 200) return null;
+      final body = jsonDecode(res.body) as Map<String, dynamic>;
+      final health = body['health'];
+      return health is Map<String, dynamic> ? health : null;
+    } catch (_) {
+      return null;
+    }
   }
 
   Future<bool> syncStickers() async {

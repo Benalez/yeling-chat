@@ -1,7 +1,7 @@
 name: yeling_chat
-description: 夜绫专属跨平台聊天客户端（支持 iOS / Android / Windows 桌面端、TLS 指纹锁定、SakuraFrp 远程与一键配对）
+description: AstrChat 通用自托管 AI 伙伴客户端（iOS 优先，支持 Cloudflare Workers 云网关、本地网关、多角色与自定义快捷指令）
 publish_to: "none"
-version: 0.2.0+1
+version: 0.3.0+1
 
 environment:
   sdk: ">=3.4.0 <4.0.0"

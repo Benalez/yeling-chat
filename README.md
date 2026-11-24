@@ -1,28 +1,47 @@
-# Yeling Chat（夜绫专属远程聊天方案）
+# AstrChat — 通用型开源自托管 AI 伙伴客户端与云边网关框架
 
-专为你的 AstrBot + 夜绫陪伴体系打造的远程私有聊天软件方案，支持 **iOS**、**Android**（方便朋友一键配置）以及 **非局域网远程访问（SakuraFrp / 自建云 FRP）**。
+一个专为 **AstrBot（OneBot v11）** 与自托管 AI 陪伴体验设计的跨平台开源框架，**iOS 端优先打磨**（支持 SideStore / AltStore 无签名侧载），支持 **Cloudflare Workers + Durable Objects 云端网关** 或 **本地自托管 Python 网关**，任何人部署自己的后端后扫码即可接入使用。
+
+## 核心特性
+
+- **通用白标化 & App 内一站式配置**：零硬编码人设，支持多伙伴/多服务器/多房间 (`Room ID`) 切换；在 App 内即可修改双方昵称与头像、配置 Bark / ntfy 锁屏推送、自定义「快捷指令面板」按钮与主题配色。
+- **iOS 优先体验**：
+  - 毛玻璃顶栏与底栏、智能时间分段胶囊与紧凑连发气泡。
+  - **气泡侧滑引用回复**（含 iOS 触觉反馈）、无感上拉加载历史、未读悬浮回底按钮。
+  - **按住说话（上滑取消）+ 点击录音** 双模式，默认 AAC (`.m4a`) 高效压缩传输。
+  - QQ 风格无边框紧凑贴纸、跨端同步自定义表情包、自定义 URL Scheme 深度唤醒（支持 `astrchat://` 及兼容旧版 `yeling://`）。
+- **Cloudflare Workers 原生适配**：
+  - `cloudflare-gateway/` 基于 **SQLite Durable Objects + WebSocket Hibernation API + Alarm 合并推送**，空闲 **0 时长计费**，Free 计划免绑卡即可运行（可选绑定 R2 桶扩展媒体容量）。
+  - `bridge/` 跑在家里电脑上，主动出站连入 Cloudflare：无需暴露端口、支持 24 小时主动消息、自动将本机 GPT-SoVITS 语音与表情包文件去重上传至云端，并实时将 Apple Watch 健康数据落盘为本机 `health.json`。
 
 ## 目录结构
 
-- `gateway/` — Phase 1 本地聊天网关（已完成并测试通过）
-  - 向下伪装 **OneBot v11** 反向 WebSocket 客户端连入 AstrBot 的 `aiocqhttp` 适配器，完整兼容 `astrbot_plugin_private_companion`、`livingmemory`、`smart_imagechat_hub`、`split_reply`、`typing_wait`、`interrupt_generating` 等全部插件。
-  - 向上提供 **HTTPS + WSS** 接口（自动生成自签 TLS 证书及 SHA-256 指纹 Pinning）、SQLite 增量同步（`seq_id` 防丢主动消息）、媒体托管、以及 **Bark / ntfy 离线锁屏通知桥**。
-  - 内置 `/debug` 浏览器联调页面，不编译手机 App 就能直接先用手机或电脑联调全部功能。
-  - 每次启动打印 `Pair URI` 和 `Pair JSON`，方便你和朋友在手机端一键粘贴配对。
-- `docs/ASTRBOT_SETUP.md` — AstrBot `aiocqhttp` 接入、夜绫记忆无缝共享与主力窗口迁移、SakuraFrp 隧道与 Bark 推送配置手册。
-- `docs/APP_BUILD_GUIDE.md` — GitHub Actions 云端打包 iPhone `.ipa`（SideStore）+ 安卓 `.apk` 及朋友扫码导入完整教程。
-- `app/` — （Phase 2 已搭建）Flutter 双端客户端源码（分段气泡、GPT-SoVITS 语音收发、图片/文件/表情包、引用定位、戳一戳、实时“正在输入”指示、课表快捷面板、TLS 指纹 Pinning、多配置与二维码/配对串一键导入）。
-- `.github/workflows/build_mobile.yml` — 云端自动编译 Android `.apk` 与 iOS 未签名 `.ipa`（同时运行 Gateway `pytest` 与 `flutter test`）。
+- `cloudflare-gateway/` — TypeScript 编写的 Cloudflare Workers + Durable Object 云网关（推荐部署方式）。
+- `bridge/` — 家里电脑运行的轻量级 AstrBot ↔ Cloudflare 桥接守护进程。
+- `app/` — Flutter 跨平台客户端源码（iOS 优先，同步支持 Android / Windows）。
+- `gateway/` — 传统本地 Python FastAPI 网关（适合不想使用 Cloudflare、直接用 VPS / Docker / Cloudflare Tunnel 自建的用户，与云网关 API 100% 同步）。
+- `docs/CLOUDFLARE_DEPLOY.md` — **Cloudflare 5 分钟部署与家里桥接指南**。
+- `docs/ASTRBOT_SETUP.md` — AstrBot `aiocqhttp` 平台配置参考。
+- `docs/APP_BUILD_GUIDE.md` — GitHub Actions 自动编译 iOS `.ipa` / Android `.apk` 指南。
 
-## 快速本地验证（Phase 1）
+## 快速开始
 
-1. 双击运行 `gateway/start_gateway.bat`（首次会自动生成 `gateway/gateway_config.json` 与自签证书，并打印 `Token` 与 `Debug UI` 地址）。
-2. 按 `docs/ASTRBOT_SETUP.md` 在你的 AstrBot 后台添加一个 `aiocqhttp` 平台实例（端口 `6199`）。
-3. 浏览器打开网关打印的 `Debug UI` 地址（例如 `https://127.0.0.1:8765/debug`），粘贴 `Token` 即可测试和夜绫实时对话、发图、引用回复和戳一戳。
+1. **云端部署（推荐）**：阅读 [docs/CLOUDFLARE_DEPLOY.md](docs/CLOUDFLARE_DEPLOY.md)，运行 `cd cloudflare-gateway && npm install && npm run deploy` 并绑定自定义域名。
+2. **家里桥接**：配置 `bridge/bridge_config.json` 后运行 `bridge/start_bridge.bat` 连接本机 AstrBot `127.0.0.1:6199`。
+3. **手机安装**：从 GitHub Actions 下载最新 `AstrChat-iOS-unsigned.ipa`（或 Android APK / Windows 客户端），填入域名与 Token 即可使用。
 
-## 运行单元测试
+## 运行测试
 
-```powershell
-cd D:\Gemini\yeling_chat\gateway
-.\.venv\Scripts\python.exe -m pytest -v
+```bash
+# 1. Cloudflare Worker 网关类型检查、单元测试与构建预演
+cd cloudflare-gateway && npm install && npm run typecheck && npm test && npm run dry-run
+
+# 2. 家里桥接器测试
+cd bridge && pip install -r requirements.txt && pytest -v
+
+# 3. 本地 Python 网关测试
+cd gateway && pip install -r requirements.txt && pytest -v
+
+# 4. Flutter 客户端测试
+cd app && flutter pub get && flutter analyze --no-fatal-infos && flutter test
 ```

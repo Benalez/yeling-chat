@@ -15,9 +15,9 @@
     "ws_url": "ws://127.0.0.1:6199/ws",
     "ws_token": "",
     "bot_uin": 100000001,
-    "bot_nickname": "夜绫",
+    "bot_nickname": "AI 伙伴",
     "user_uin": 200000001,
-    "user_nickname": "主人",
+    "user_nickname": "我",
     "reconnect_min_seconds": 1.0,
     "reconnect_max_seconds": 30.0,
     "heartbeat_interval_seconds": 15.0
@@ -28,8 +28,8 @@
   "push": {
     "bark_url": "",
     "bark_sound": "minuet",
-    "bark_group": "yeling",
-    "app_url_scheme": "yelingchat://open",
+    "bark_group": "astrchat",
+    "app_url_scheme": "astrchat://open",
     "ntfy_url": "",
     "ntfy_topic": "",
     "offline_grace_seconds": 1.5,

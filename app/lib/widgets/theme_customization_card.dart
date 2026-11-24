@@ -318,14 +318,14 @@ class ThemeCustomizationCard extends StatelessWidget {
           ),
         ),
         _ColorTile(
-          label: '夜绫气泡色',
+          label: '伙伴气泡色',
           subtitle: config.botBubbleColorHex == null
               ? '跟随系统默认'
               : YelingThemeConfig.formatHexRgb(config.botBubbleColorHex!),
           color: previewBot,
           onTap: () => _editColor(
             context: context,
-            title: '自定义夜绫气泡色',
+            title: '自定义伙伴气泡色',
             currentHex: config.botBubbleColorHex ??
                 (brightness == Brightness.dark ? 0xFF202534 : 0xFFFFFFFF),
             allowReset: true,

@@ -72,6 +72,8 @@ _EXTRA_MIME_TYPES = {
     ".webp": "image/webp",
     ".wav": "audio/wav",
     ".mp3": "audio/mpeg",
+    ".m4a": "audio/mp4",
+    ".aac": "audio/aac",
     ".ogg": "audio/ogg",
     ".amr": "audio/amr",
     ".silk": "audio/silk",
@@ -530,3 +532,22 @@ class GatewayStorage:
             if removed:
                 self._save_custom_sticker_entries(filtered)
             return self.list_custom_stickers(), removed
+
+    def get_json_kv(self, key: str, default: Any = None) -> Any:
+        with self._lock:
+            row = self._conn.execute("SELECT value FROM kv WHERE key=?", (key,)).fetchone()
+            if row is None:
+                return default
+            try:
+                return json.loads(str(row["value"]))
+            except json.JSONDecodeError:
+                return default
+
+    def set_json_kv(self, key: str, value: Any) -> None:
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO kv(key, value) VALUES(?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (key, json.dumps(value, ensure_ascii=False)),
+            )
+            self._conn.commit()

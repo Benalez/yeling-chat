@@ -5,10 +5,15 @@ __pycache__/
 .pytest_cache/
 gateway/gateway_config.json
 gateway/gateway_data/
+bridge/bridge_config.json
+bridge/*.log
+cloudflare-gateway/dist/
+cloudflare-gateway/.dev.vars
+cloudflare-gateway/.wrangler/
 app/.dart_tool/
 app/build/
 app/.flutter-plugins*
 app/android/
 app/ios/
-
+app/windows/
 dist/

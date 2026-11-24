@@ -1,0 +1,6 @@
+# Local development secrets for `npm run dev` (never commit `.dev.vars` to git)
+ACCESS_TOKEN=change-me-to-a-long-random-token
+BRIDGE_TOKEN=change-me-bridge-token-or-leave-empty-to-reuse-access-token
+BARK_URL=
+NTFY_URL=
+NTFY_TOPIC=

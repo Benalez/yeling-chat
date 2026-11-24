@@ -569,6 +569,49 @@ def create_app(
     health_lock = asyncio.Lock()
     health_file = Path(config.gateway.data_dir) / "health.json"
 
+    default_quick_actions: list[dict[str, str]] = [
+        {"id": "voice_status", "label": "语音状态", "command": "/语音 状态", "icon": "record_voice_over"},
+        {"id": "help", "label": "帮助指令", "command": "/help", "icon": "help_outline"},
+        {"id": "new_chat", "label": "开启新对话", "command": "/reset", "icon": "refresh"},
+    ]
+
+    def _sanitize_quick_actions(raw: Any) -> list[dict[str, str]]:
+        if not isinstance(raw, list):
+            return list(default_quick_actions)
+        cleaned: list[dict[str, str]] = []
+        for idx, item in enumerate(raw[:20]):
+            if not isinstance(item, dict):
+                continue
+            label = str(item.get("label") or "").strip()[:24]
+            command = str(item.get("command") or "").strip()[:200]
+            if not label or not command:
+                continue
+            cleaned.append(
+                {
+                    "id": str(item.get("id") or f"qa_{idx}").strip()[:48],
+                    "label": label,
+                    "command": command,
+                    "icon": str(item.get("icon") or "bolt").strip()[:40],
+                }
+            )
+        return cleaned
+
+    saved_prof = store.get_json_kv("profile_settings")
+    if isinstance(saved_prof, dict):
+        if str(saved_prof.get("bot_name") or "").strip():
+            config.onebot.bot_nickname = str(saved_prof["bot_name"]).strip()[:40]
+        if str(saved_prof.get("user_name") or "").strip():
+            config.onebot.user_nickname = str(saved_prof["user_name"]).strip()[:40]
+    saved_push = store.get_json_kv("push_settings")
+    if isinstance(saved_push, dict):
+        for attr in ("bark_url", "bark_sound", "bark_group", "app_url_scheme", "ntfy_url", "ntfy_topic"):
+            if isinstance(saved_push.get(attr), str):
+                setattr(config.push, attr, saved_push[attr].strip())
+        if isinstance(saved_push.get("offline_grace_seconds"), (int, float)):
+            config.push.offline_grace_seconds = max(0.0, min(30.0, float(saved_push["offline_grace_seconds"])))
+        if isinstance(saved_push.get("notify_preview"), bool):
+            config.push.notify_preview = saved_push["notify_preview"]
+
     pending_push_msgs: list[StoredMessage] = []
     pending_push_task: asyncio.Task[None] | None = None
 
@@ -709,6 +752,12 @@ def create_app(
         return f"/api/v1/profile/avatar?role={role}&v={stored.media_id[:12]}"
 
     def _build_profile_payload() -> dict[str, Any]:
+        saved = store.get_json_kv("profile_settings")
+        quick_actions = (
+            _sanitize_quick_actions(saved.get("quick_actions"))
+            if isinstance(saved, dict) and "quick_actions" in saved
+            else list(default_quick_actions)
+        )
         return {
             "bot_name": config.onebot.bot_nickname,
             "bot_uin": str(config.onebot.bot_uin),
@@ -721,6 +770,8 @@ def create_app(
             "last_read_seq_id": store.get_read_seq_id(),
             "tls_sha256": tls_sha256,
             "push_configured": pusher.is_configured(),
+            "quick_actions": quick_actions,
+            "gateway_mode": "self-hosted-python",
         }
 
     @app.get("/api/v1/health")
@@ -896,6 +947,85 @@ def create_app(
     @app.get("/api/v1/profile")
     async def profile(_: str = Depends(require_token)) -> dict[str, Any]:
         return _build_profile_payload()
+
+    @app.put("/api/v1/profile")
+    async def update_profile(
+        request: Request,
+        _: str = Depends(require_token),
+    ) -> dict[str, Any]:
+        try:
+            body = await request.json()
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(status_code=400, detail=f"Invalid JSON: {exc}") from exc
+        if not isinstance(body, dict):
+            raise HTTPException(status_code=400, detail="Body must be a JSON object")
+
+        current_saved = store.get_json_kv("profile_settings")
+        next_saved = dict(current_saved) if isinstance(current_saved, dict) else {}
+        if isinstance(body.get("bot_name"), str) and body["bot_name"].strip():
+            config.onebot.bot_nickname = body["bot_name"].strip()[:40]
+            next_saved["bot_name"] = config.onebot.bot_nickname
+        if isinstance(body.get("user_name"), str) and body["user_name"].strip():
+            config.onebot.user_nickname = body["user_name"].strip()[:40]
+            next_saved["user_name"] = config.onebot.user_nickname
+        if "quick_actions" in body:
+            next_saved["quick_actions"] = _sanitize_quick_actions(body["quick_actions"])
+
+        store.set_json_kv("profile_settings", next_saved)
+        payload = _build_profile_payload()
+        await ws_manager.broadcast({"type": "profile_updated", "data": payload})
+        return {"ok": True, **payload}
+
+    @app.get("/api/v1/settings/push")
+    async def get_push_settings(_: str = Depends(require_token)) -> dict[str, Any]:
+        return {
+            "ok": True,
+            "push": {
+                "bark_url": config.push.bark_url,
+                "bark_sound": config.push.bark_sound,
+                "bark_group": config.push.bark_group,
+                "app_url_scheme": config.push.app_url_scheme,
+                "ntfy_url": config.push.ntfy_url,
+                "ntfy_topic": config.push.ntfy_topic,
+                "offline_grace_seconds": config.push.offline_grace_seconds,
+                "notify_preview": config.push.notify_preview,
+            },
+            "push_configured": pusher.is_configured(),
+        }
+
+    @app.put("/api/v1/settings/push")
+    async def update_push_settings(
+        request: Request,
+        _: str = Depends(require_token),
+    ) -> dict[str, Any]:
+        try:
+            body = await request.json()
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(status_code=400, detail=f"Invalid JSON: {exc}") from exc
+        if not isinstance(body, dict):
+            raise HTTPException(status_code=400, detail="Body must be a JSON object")
+
+        for attr in ("bark_url", "bark_sound", "bark_group", "app_url_scheme", "ntfy_url", "ntfy_topic"):
+            if isinstance(body.get(attr), str):
+                setattr(config.push, attr, body[attr].strip())
+        if isinstance(body.get("offline_grace_seconds"), (int, float)):
+            config.push.offline_grace_seconds = max(0.0, min(30.0, float(body["offline_grace_seconds"])))
+        if isinstance(body.get("notify_preview"), bool):
+            config.push.notify_preview = body["notify_preview"]
+
+        saved_push_dict = {
+            "bark_url": config.push.bark_url,
+            "bark_sound": config.push.bark_sound,
+            "bark_group": config.push.bark_group,
+            "app_url_scheme": config.push.app_url_scheme,
+            "ntfy_url": config.push.ntfy_url,
+            "ntfy_topic": config.push.ntfy_topic,
+            "offline_grace_seconds": config.push.offline_grace_seconds,
+            "notify_preview": config.push.notify_preview,
+        }
+        store.set_json_kv("push_settings", saved_push_dict)
+        await ws_manager.broadcast({"type": "profile_updated", "data": _build_profile_payload()})
+        return {"ok": True, "push": saved_push_dict, "push_configured": pusher.is_configured()}
 
     @app.post("/api/v1/profile/avatar")
     async def upload_profile_avatar(
@@ -1118,7 +1248,7 @@ def create_app(
             return {"ok": False, "detail": "No Bark or ntfy destination configured"}
         res = await pusher.notify(
             title=config.onebot.bot_nickname,
-            body="测试通知：夜绫后台锁屏提醒已就绪",
+            body=f"测试通知：{config.onebot.bot_nickname} 后台锁屏提醒已就绪",
         )
         return {"ok": True, "results": res}
 

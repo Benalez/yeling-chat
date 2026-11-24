@@ -1,0 +1,35 @@
+name = "astrchat-gateway"
+main = "src/index.ts"
+compatibility_date = "2025-03-01"
+compatibility_flags = ["nodejs_compat"]
+
+[durable_objects]
+bindings = [
+  { name = "CHAT_ROOM", class_name = "ChatRoomDO" }
+]
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["ChatRoomDO"]
+
+# Optional: uncomment below to store uploaded images/voice/files in Cloudflare R2
+# (10 GB/month free on R2). When left commented out, media is automatically stored
+# inside the Durable Object's built-in SQLite storage (5 GB free, no credit card needed).
+# [[r2_buckets]]
+# binding = "MEDIA_BUCKET"
+# bucket_name = "astrchat-media"
+
+[vars]
+BOT_NAME = "AI 伙伴"
+USER_NAME = "我"
+BOT_UIN = "100000001"
+USER_UIN = "200000001"
+BARK_SOUND = "minuet"
+BARK_GROUP = "astrchat"
+APP_URL_SCHEME = "astrchat://open"
+OFFLINE_GRACE_SECONDS = "1.5"
+NOTIFY_PREVIEW = "true"
+# Set secrets via:
+#   npx wrangler secret put ACCESS_TOKEN
+#   npx wrangler secret put BRIDGE_TOKEN   # optional, defaults to ACCESS_TOKEN if unset
+#   npx wrangler secret put BARK_URL       # optional, can also be set inside the iOS App Settings

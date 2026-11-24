@@ -193,6 +193,7 @@ class _PinnedImageBubbleState extends State<PinnedImageBubble> {
   void _openFullScreen(File file) {
     showDialog<void>(
       context: context,
+      barrierColor: Colors.black,
       builder: (ctx) => CallbackShortcuts(
         bindings: {
           const SingleActivator(LogicalKeyboardKey.escape): () => Navigator.of(ctx).pop(),
@@ -201,24 +202,33 @@ class _PinnedImageBubbleState extends State<PinnedImageBubble> {
           autofocus: true,
           child: Dialog.fullscreen(
             backgroundColor: Colors.black,
-            child: Stack(
-              children: [
-                Center(
-                  child: InteractiveViewer(
-                    minScale: 0.6,
-                    maxScale: 4.0,
-                    child: Image.file(file),
+            child: Dismissible(
+              key: ValueKey('img_${file.path}'),
+              direction: DismissDirection.down,
+              onDismissed: (_) => Navigator.of(ctx).pop(),
+              child: Stack(
+                children: [
+                  Center(
+                    child: InteractiveViewer(
+                      minScale: 0.6,
+                      maxScale: 4.5,
+                      child: Image.file(file),
+                    ),
                   ),
-                ),
-                Positioned(
-                  top: 24,
-                  right: 16,
-                  child: IconButton.filledTonal(
-                    onPressed: () => Navigator.of(ctx).pop(),
-                    icon: const Icon(Icons.close),
+                  SafeArea(
+                    child: Align(
+                      alignment: Alignment.topRight,
+                      child: Padding(
+                        padding: const EdgeInsets.all(12),
+                        child: IconButton.filledTonal(
+                          onPressed: () => Navigator.of(ctx).pop(),
+                          icon: const Icon(Icons.close),
+                        ),
+                      ),
+                    ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
           ),
         ),
@@ -288,11 +298,13 @@ class VoiceBubble extends StatefulWidget {
     required this.segment,
     required this.gateway,
     required this.isUser,
+    this.foregroundColor,
   });
 
   final MessageSegment segment;
   final GatewayClient gateway;
   final bool isUser;
+  final Color? foregroundColor;
 
   @override
   State<VoiceBubble> createState() => _VoiceBubbleState();
@@ -379,7 +391,11 @@ class _VoiceBubbleState extends State<VoiceBubble> {
 
   @override
   Widget build(BuildContext context) {
-    final fg = widget.isUser ? Colors.white : Theme.of(context).colorScheme.onSurface;
+    final fg = widget.foregroundColor ??
+        (widget.isUser ? Colors.white : Theme.of(context).colorScheme.onSurface);
+    final progress = (_duration.inMilliseconds > 0)
+        ? (_position.inMilliseconds / _duration.inMilliseconds).clamp(0.0, 1.0)
+        : 0.0;
     return InkWell(
       onTap: _togglePlay,
       borderRadius: BorderRadius.circular(10),
@@ -390,16 +406,31 @@ class _VoiceBubbleState extends State<VoiceBubble> {
           children: [
             if (_loading)
               SizedBox(
-                width: 20,
-                height: 20,
+                width: 22,
+                height: 22,
                 child: CircularProgressIndicator(strokeWidth: 2, color: fg),
               )
             else
-              Icon(_playing ? Icons.pause_circle_filled : Icons.play_circle_filled, color: fg, size: 24),
+              Icon(
+                _playing ? Icons.pause_circle_filled : Icons.play_circle_filled,
+                color: fg,
+                size: 26,
+              ),
             const SizedBox(width: 8),
-            Icon(Icons.graphic_eq, size: 18, color: fg.withOpacity(0.8)),
-            const SizedBox(width: 6),
-            Text(_formatLabel(), style: TextStyle(color: fg, fontSize: 13.5)),
+            SizedBox(
+              width: 72,
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(3),
+                child: LinearProgressIndicator(
+                  value: _playing || progress > 0 ? progress : 0,
+                  minHeight: 4,
+                  backgroundColor: fg.withValues(alpha: 0.22),
+                  valueColor: AlwaysStoppedAnimation<Color>(fg),
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            Text(_formatLabel(), style: TextStyle(color: fg, fontSize: 13)),
           ],
         ),
       ),

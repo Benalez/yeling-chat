@@ -1,5 +1,7 @@
 import 'dart:convert';
 
+import 'quick_action.dart';
+
 String normalizeTlsPin(String raw) {
   return raw.replaceAll(RegExp(r'[^0-9a-fA-F]'), '').toUpperCase();
 }
@@ -35,11 +37,13 @@ class ServerProfile {
     required this.wsUrl,
     required this.accessToken,
     this.tlsSha256 = '',
-    this.botName = '夜绫',
+    this.roomId = 'default',
+    this.botName = 'AI 伙伴',
     this.botUin = '100000001',
-    this.userName = '主人',
+    this.userName = '我',
     this.userUin = '200000001',
     this.lastReadSeqId = 0,
+    this.quickActions = QuickAction.defaults,
   });
 
   final String id;
@@ -48,15 +52,23 @@ class ServerProfile {
   final String wsUrl;
   final String accessToken;
   final String tlsSha256;
+  final String roomId;
   final String botName;
   final String botUin;
   final String userName;
   final String userUin;
   final int lastReadSeqId;
+  final List<QuickAction> quickActions;
 
   String get normalizedPin => normalizeTlsPin(tlsSha256);
 
+  String get cleanRoomId => roomId.trim().isEmpty ? 'default' : roomId.trim();
+
   bool get isSecureHttps => httpBaseUrl.trim().toLowerCase().startsWith('https://');
+
+  String get healthWebhookUrl =>
+      '$httpBaseUrl/api/v1/health/webhook?token=${Uri.encodeQueryComponent(accessToken)}'
+      '${cleanRoomId != 'default' ? '&room=${Uri.encodeQueryComponent(cleanRoomId)}' : ''}';
 
   ServerProfile copyWith({
     String? id,
@@ -65,11 +77,13 @@ class ServerProfile {
     String? wsUrl,
     String? accessToken,
     String? tlsSha256,
+    String? roomId,
     String? botName,
     String? botUin,
     String? userName,
     String? userUin,
     int? lastReadSeqId,
+    List<QuickAction>? quickActions,
   }) {
     return ServerProfile(
       id: id ?? this.id,
@@ -78,11 +92,13 @@ class ServerProfile {
       wsUrl: wsUrl ?? this.wsUrl,
       accessToken: accessToken ?? this.accessToken,
       tlsSha256: tlsSha256 ?? this.tlsSha256,
+      roomId: roomId ?? this.roomId,
       botName: botName ?? this.botName,
       botUin: botUin ?? this.botUin,
       userName: userName ?? this.userName,
       userUin: userUin ?? this.userUin,
       lastReadSeqId: lastReadSeqId ?? this.lastReadSeqId,
+      quickActions: quickActions ?? this.quickActions,
     );
   }
 
@@ -93,56 +109,80 @@ class ServerProfile {
         'wsUrl': wsUrl,
         'accessToken': accessToken,
         'tlsSha256': tlsSha256,
+        'roomId': cleanRoomId,
         'botName': botName,
         'botUin': botUin,
         'userName': userName,
         'userUin': userUin,
         'lastReadSeqId': lastReadSeqId,
+        'quickActions': quickActions.map((e) => e.toJson()).toList(),
       };
 
   factory ServerProfile.fromJson(Map<String, dynamic> json) {
     final http = (json['httpBaseUrl'] ?? json['http'] ?? '').toString().trim();
     final ws = (json['wsUrl'] ?? json['ws'] ?? '').toString().trim();
+    final bot = (json['botName'] ?? json['name'] ?? 'AI 伙伴').toString().trim();
     return ServerProfile(
       id: (json['id'] ?? '').toString().isNotEmpty
           ? json['id'].toString()
           : 'profile_${DateTime.now().millisecondsSinceEpoch}',
-      name: (json['name'] ?? json['botName'] ?? '夜绫').toString(),
+      name: (json['name'] ?? bot).toString().trim().isNotEmpty
+          ? (json['name'] ?? bot).toString().trim()
+          : 'AI 伙伴',
       httpBaseUrl: http.replaceAll(RegExp(r'/+$'), ''),
       wsUrl: ws.isNotEmpty ? ws : deriveWsUrl(http),
       accessToken: (json['accessToken'] ?? json['token'] ?? '').toString().trim(),
       tlsSha256: formatTlsPin((json['tlsSha256'] ?? json['pin'] ?? '').toString()),
-      botName: (json['botName'] ?? json['name'] ?? '夜绫').toString(),
+      roomId: (json['roomId'] ?? json['room'] ?? 'default').toString().trim().isEmpty
+          ? 'default'
+          : (json['roomId'] ?? json['room'] ?? 'default').toString().trim(),
+      botName: bot.isEmpty ? 'AI 伙伴' : bot,
       botUin: (json['botUin'] ?? json['bot_uin'] ?? '100000001').toString(),
-      userName: (json['userName'] ?? '主人').toString(),
+      userName: (json['userName'] ?? json['user_name'] ?? '我').toString().trim().isEmpty
+          ? '我'
+          : (json['userName'] ?? json['user_name'] ?? '我').toString().trim(),
       userUin: (json['userUin'] ?? json['user_uin'] ?? '200000001').toString(),
       lastReadSeqId: (json['lastReadSeqId'] as num?)?.toInt() ?? 0,
+      quickActions: QuickAction.parseList(json['quickActions']),
     );
   }
 
-  String toPairingUri() {
-    final compact = {
-      'v': 1,
+  String toPairingUri({bool legacyScheme = false}) {
+    final compact = <String, dynamic>{
+      'v': 2,
       'name': botName,
       'http': httpBaseUrl,
       'ws': wsUrl,
       'token': accessToken,
       'pin': formatTlsPin(tlsSha256),
+      'user_name': userName,
       'user_uin': userUin,
       'bot_uin': botUin,
+      if (cleanRoomId != 'default') 'room': cleanRoomId,
     };
     final b64 = base64Url.encode(utf8.encode(jsonEncode(compact)));
-    return 'yeling://pair?d=$b64';
+    final scheme = legacyScheme ? 'yeling' : 'astrchat';
+    return '$scheme://pair?d=$b64';
   }
 
-  /// Parse `yeling://pair?d=...` URI or raw compact pairing JSON printed by gateway.
+  static bool looksLikePairingInput(String raw) {
+    final trimmed = raw.trim();
+    return trimmed.startsWith('astrchat://') ||
+        trimmed.startsWith('yeling://') ||
+        trimmed.startsWith('yelingchat://') ||
+        trimmed.startsWith('{');
+  }
+
+  /// Parse `astrchat://pair?d=...`, legacy `yeling://pair?d=...`, or compact pairing JSON.
   static ServerProfile? tryParsePairing(String rawInput, {String? id}) {
     final trimmed = rawInput.trim();
     if (trimmed.isEmpty) return null;
 
     Map<String, dynamic>? payload;
     try {
-      if (trimmed.startsWith('yeling://')) {
+      if (trimmed.startsWith('astrchat://') ||
+          trimmed.startsWith('yeling://') ||
+          trimmed.startsWith('yelingchat://')) {
         final uri = Uri.parse(trimmed);
         final encoded = uri.queryParameters['d'];
         if (encoded == null || encoded.isEmpty) return null;
@@ -163,16 +203,20 @@ class ServerProfile {
     final token = (payload['token'] ?? payload['accessToken'] ?? '').toString().trim();
     if (http.isEmpty || token.isEmpty) return null;
 
-    final botName = (payload['name'] ?? '夜绫').toString().trim();
+    final botName = (payload['name'] ?? payload['botName'] ?? 'AI 伙伴').toString().trim();
+    final userName = (payload['user_name'] ?? payload['userName'] ?? '我').toString().trim();
+    final room = (payload['room'] ?? payload['roomId'] ?? 'default').toString().trim();
     return ServerProfile(
       id: id ?? 'prof_${DateTime.now().millisecondsSinceEpoch}',
-      name: botName.isEmpty ? '夜绫' : botName,
+      name: botName.isEmpty ? 'AI 伙伴' : botName,
       httpBaseUrl: http.replaceAll(RegExp(r'/+$'), ''),
       wsUrl: (payload['ws'] ?? deriveWsUrl(http)).toString().trim(),
       accessToken: token,
       tlsSha256: formatTlsPin((payload['pin'] ?? payload['tlsSha256'] ?? '').toString()),
-      botName: botName.isEmpty ? '夜绫' : botName,
+      roomId: room.isEmpty ? 'default' : room,
+      botName: botName.isEmpty ? 'AI 伙伴' : botName,
       botUin: (payload['bot_uin'] ?? '100000001').toString(),
+      userName: userName.isEmpty ? '我' : userName,
       userUin: (payload['user_uin'] ?? '200000001').toString(),
     );
   }

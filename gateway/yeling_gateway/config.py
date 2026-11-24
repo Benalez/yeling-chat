@@ -187,4 +187,5 @@ def build_pairing_payload(
     return {
         "json": compact,
         "uri": f"yeling://pair?d={encoded}",
+        "astrchat_uri": f"astrchat://pair?d={encoded}",
     }

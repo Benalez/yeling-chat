@@ -10,19 +10,22 @@ import 'theme/yeling_theme.dart';
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   final store = await LocalStore.open();
-  runApp(YelingApp(store: store));
+  runApp(AstrChatApp(store: store));
 }
 
-class YelingApp extends StatefulWidget {
-  const YelingApp({super.key, required this.store});
+typedef YelingApp = AstrChatApp;
+
+class AstrChatApp extends StatefulWidget {
+  const AstrChatApp({super.key, required this.store});
 
   final LocalStore store;
 
   @override
-  State<YelingApp> createState() => _YelingAppState();
+  State<AstrChatApp> createState() => _AstrChatAppState();
 }
 
-class _YelingAppState extends State<YelingApp> {
+class _AstrChatAppState extends State<AstrChatApp> with WidgetsBindingObserver {
+  final GlobalKey<NavigatorState> _navKey = GlobalKey<NavigatorState>();
   late final GatewayClient _gateway;
   late final YelingThemeController _themeCtrl;
   List<ServerProfile> _profiles = [];
@@ -31,7 +34,11 @@ class _YelingAppState extends State<YelingApp> {
   @override
   void initState() {
     super.initState();
-    _gateway = GatewayClient(store: widget.store);
+    WidgetsBinding.instance.addObserver(this);
+    _gateway = GatewayClient(
+      store: widget.store,
+      onProfileSynced: _handleSyncedProfile,
+    );
     _themeCtrl = YelingThemeController(widget.store);
     _profiles = widget.store.loadProfiles();
     final savedActiveId = widget.store.loadActiveProfileId();
@@ -46,9 +53,63 @@ class _YelingAppState extends State<YelingApp> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _gateway.dispose();
     _themeCtrl.dispose();
     super.dispose();
+  }
+
+  @override
+  Future<bool> didPushRouteInformation(RouteInformation routeInformation) async {
+    final raw = routeInformation.uri.toString();
+    final parsed = ServerProfile.tryParsePairing(raw);
+    if (parsed != null) {
+      _promptImportDeepLink(parsed);
+      return true;
+    }
+    return false;
+  }
+
+  void _promptImportDeepLink(ServerProfile incoming) {
+    final ctx = _navKey.currentContext;
+    if (ctx == null) {
+      _upsertProfile(incoming);
+      return;
+    }
+    showDialog<void>(
+      context: ctx,
+      builder: (dlg) => AlertDialog(
+        title: const Text('导入网关配对链接'),
+        content: Text(
+          '是否导入并切换到「${incoming.botName}」？\n地址：${incoming.httpBaseUrl}',
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(dlg), child: const Text('取消')),
+          FilledButton(
+            onPressed: () {
+              Navigator.pop(dlg);
+              _upsertProfile(incoming);
+            },
+            child: const Text('导入并连接'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _handleSyncedProfile(ServerProfile updated) async {
+    final idx = _profiles.indexWhere((p) => p.id == updated.id);
+    if (idx == -1) return;
+    final nextList = List<ServerProfile>.from(_profiles);
+    nextList[idx] = updated;
+    await widget.store.saveProfiles(nextList);
+    if (!mounted) return;
+    setState(() {
+      _profiles = nextList;
+      if (_active?.id == updated.id) {
+        _active = updated;
+      }
+    });
   }
 
   Future<void> _selectProfile(ServerProfile profile) async {
@@ -100,7 +161,8 @@ class _YelingAppState extends State<YelingApp> {
         builder: (context, _) {
           final cfg = _themeCtrl.value;
           return MaterialApp(
-            title: '夜绫',
+            navigatorKey: _navKey,
+            title: _active?.botName.isNotEmpty == true ? _active!.botName : 'AstrChat',
             debugShowCheckedModeBanner: false,
             theme: YelingTheme.lightTheme(cfg),
             darkTheme: YelingTheme.darkTheme(cfg),

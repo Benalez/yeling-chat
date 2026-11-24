@@ -61,7 +61,7 @@ class YelingThemeConfig {
   static const List<YelingThemePreset> presets = [
     YelingThemePreset(
       id: 'crimson_rose',
-      name: '绯红夜绫',
+      name: '绯红玫瑰',
       accentHex: 0xFFE11D48,
       secondaryHex: 0xFFFB7185,
       darkUserBubbleHex: 0xFF9F1239,

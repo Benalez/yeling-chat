@@ -27,18 +27,20 @@ class YelingAvatar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final palette = YelingPaletteExtension.of(context);
     final hasImage = avatarBytes != null && avatarBytes!.isNotEmpty;
-    final letter = fallbackText.trim().isNotEmpty ? fallbackText.trim().substring(0, 1) : '夜';
+    final trimmed = fallbackText.trim();
+    final letter = trimmed.isNotEmpty ? String.fromCharCode(trimmed.runes.first) : 'A';
     return CircleAvatar(
       radius: radius,
-      backgroundColor: backgroundColor ?? YelingTheme.crimson.withValues(alpha: 0.28),
+      backgroundColor: backgroundColor ?? palette.accent.withValues(alpha: 0.22),
       backgroundImage: hasImage ? MemoryImage(avatarBytes!) : null,
       child: hasImage
           ? null
           : Text(
               letter,
               style: TextStyle(
-                color: foregroundColor ?? YelingTheme.softCrimson,
+                color: foregroundColor ?? palette.accent,
                 fontWeight: FontWeight.bold,
                 fontSize: radius * 0.82,
               ),
@@ -47,8 +49,12 @@ class YelingAvatar extends StatelessWidget {
   }
 }
 
-/// Pick an image from gallery and upload it as Yeling's avatar on the gateway.
-Future<bool> pickAndUploadBotAvatar(BuildContext context, GatewayClient gateway) async {
+/// Pick an image from gallery and upload it as either 'bot' or 'user' avatar on the gateway.
+Future<bool> pickAndUploadAvatar(
+  BuildContext context,
+  GatewayClient gateway, {
+  String role = 'bot',
+}) async {
   final messenger = ScaffoldMessenger.maybeOf(context);
   final picked = await ImagePicker().pickImage(
     source: ImageSource.gallery,
@@ -56,29 +62,44 @@ Future<bool> pickAndUploadBotAvatar(BuildContext context, GatewayClient gateway)
     imageQuality: 90,
   );
   if (picked == null) return false;
-  final ok = await gateway.uploadAvatar(File(picked.path), role: 'bot');
+  final ok = await gateway.uploadAvatar(File(picked.path), role: role);
+  final label = role == 'user' ? '我的头像' : '伙伴头像';
   messenger?.showSnackBar(
-    SnackBar(content: Text(ok ? '已更新夜绫头像' : '上传头像失败，请检查网关连接')),
+    SnackBar(content: Text(ok ? '已更新$label' : '上传头像失败，请检查网关连接')),
   );
   return ok;
 }
 
-/// Reset Yeling's avatar back to the default letter badge.
-Future<bool> resetBotAvatar(BuildContext context, GatewayClient gateway) async {
+Future<bool> pickAndUploadBotAvatar(BuildContext context, GatewayClient gateway) {
+  return pickAndUploadAvatar(context, gateway, role: 'bot');
+}
+
+/// Reset avatar back to the default letter badge.
+Future<bool> resetRoleAvatar(
+  BuildContext context,
+  GatewayClient gateway, {
+  String role = 'bot',
+}) async {
   final messenger = ScaffoldMessenger.maybeOf(context);
-  final ok = await gateway.resetAvatar(role: 'bot');
+  final ok = await gateway.resetAvatar(role: role);
   messenger?.showSnackBar(
     SnackBar(content: Text(ok ? '已恢复默认头像' : '恢复默认头像失败')),
   );
   return ok;
 }
 
-/// Interactive bottom sheet to preview, change, or reset Yeling's avatar.
-Future<void> showBotAvatarSheet(
+Future<bool> resetBotAvatar(BuildContext context, GatewayClient gateway) {
+  return resetRoleAvatar(context, gateway, role: 'bot');
+}
+
+/// Interactive bottom sheet to preview, change, or reset bot/user avatar.
+Future<void> showRoleAvatarSheet(
   BuildContext context,
   GatewayClient gateway,
-  String botName,
-) async {
+  String displayName, {
+  String role = 'bot',
+}) async {
+  final bytes = role == 'user' ? gateway.userAvatarBytes : gateway.botAvatarBytes;
   await showModalBottomSheet<void>(
     context: context,
     showDragHandle: true,
@@ -91,8 +112,8 @@ Future<void> showBotAvatarSheet(
             child: Row(
               children: [
                 YelingAvatar(
-                  avatarBytes: gateway.botAvatarBytes,
-                  fallbackText: botName,
+                  avatarBytes: bytes,
+                  fallbackText: displayName,
                   radius: 28,
                 ),
                 const SizedBox(width: 14),
@@ -100,9 +121,9 @@ Future<void> showBotAvatarSheet(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(botName, style: const TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
+                      Text(displayName, style: const TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
                       Text(
-                        gateway.botAvatarBytes != null ? '已设置自定义头像（全端同步）' : '当前使用默认文字头像',
+                        bytes != null ? '已设置自定义头像（云端同步）' : '当前使用默认文字头像',
                         style: TextStyle(
                           fontSize: 12.5,
                           color: Theme.of(ctx).colorScheme.onSurface.withValues(alpha: 0.65),
@@ -115,14 +136,13 @@ Future<void> showBotAvatarSheet(
             ),
           ),
           const Divider(height: 16),
-          if (gateway.botAvatarBytes != null)
+          if (bytes != null)
             ListTile(
               leading: const Icon(Icons.zoom_in),
               title: const Text('查看大图'),
               onTap: () {
-                final bytes = gateway.botAvatarBytes;
                 Navigator.of(ctx).pop();
-                if (bytes == null || !context.mounted) return;
+                if (!context.mounted) return;
                 showDialog<void>(
                   context: context,
                   builder: (dctx) => CallbackShortcuts(
@@ -136,12 +156,16 @@ Future<void> showBotAvatarSheet(
                         child: Stack(
                           children: [
                             Center(child: InteractiveViewer(child: Image.memory(bytes))),
-                            Positioned(
-                              top: 24,
-                              right: 16,
-                              child: IconButton.filledTonal(
-                                onPressed: () => Navigator.of(dctx).pop(),
-                                icon: const Icon(Icons.close),
+                            SafeArea(
+                              child: Align(
+                                alignment: Alignment.topRight,
+                                child: Padding(
+                                  padding: const EdgeInsets.all(12),
+                                  child: IconButton.filledTonal(
+                                    onPressed: () => Navigator.of(dctx).pop(),
+                                    icon: const Icon(Icons.close),
+                                  ),
+                                ),
                               ),
                             ),
                           ],
@@ -158,17 +182,17 @@ Future<void> showBotAvatarSheet(
             onTap: () async {
               Navigator.of(ctx).pop();
               if (!context.mounted) return;
-              await pickAndUploadBotAvatar(context, gateway);
+              await pickAndUploadAvatar(context, gateway, role: role);
             },
           ),
-          if (gateway.botAvatarBytes != null)
+          if (bytes != null)
             ListTile(
               leading: const Icon(Icons.restart_alt),
               title: const Text('恢复默认头像'),
               onTap: () async {
                 Navigator.of(ctx).pop();
                 if (!context.mounted) return;
-                await resetBotAvatar(context, gateway);
+                await resetRoleAvatar(context, gateway, role: role);
               },
             ),
           const SizedBox(height: 8),
@@ -176,4 +200,12 @@ Future<void> showBotAvatarSheet(
       ),
     ),
   );
+}
+
+Future<void> showBotAvatarSheet(
+  BuildContext context,
+  GatewayClient gateway,
+  String botName,
+) {
+  return showRoleAvatarSheet(context, gateway, botName, role: 'bot');
 }

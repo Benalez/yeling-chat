@@ -83,6 +83,8 @@ def _guess_image_ext(data: bytes) -> str:
 def _guess_audio_ext(data: bytes) -> str:
     if data.startswith(b"RIFF") and b"WAVE" in data[:16]:
         return ".wav"
+    if len(data) >= 8 and data[4:8] == b"ftyp":
+        return ".m4a"
     if data.startswith(b"OggS"):
         return ".ogg"
     if data.startswith(b"ID3") or (len(data) > 1 and data[0] == 0xFF and (data[1] & 0xE0) == 0xE0):

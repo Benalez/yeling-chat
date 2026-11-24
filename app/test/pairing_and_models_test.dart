@@ -5,33 +5,109 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:yeling_chat/models/chat_message.dart';
+import 'package:yeling_chat/models/push_settings.dart';
+import 'package:yeling_chat/models/quick_action.dart';
 import 'package:yeling_chat/models/server_profile.dart';
 import 'package:yeling_chat/screens/chat_screen.dart';
 import 'package:yeling_chat/services/face_catalog.dart';
+import 'package:yeling_chat/widgets/message_bubble.dart';
 import 'package:yeling_chat/widgets/yeling_avatar.dart';
 
 void main() {
-  test('ServerProfile pairing URI round-trip works for friends', () {
+  test('ServerProfile pairing URI supports astrchat:// and legacy yeling://', () {
     const profile = ServerProfile(
       id: 'p1',
-      name: '夜绫远程',
-      httpBaseUrl: 'https://hk.natfrp.cloud:23456',
-      wsUrl: 'wss://hk.natfrp.cloud:23456/ws',
+      name: '云端伙伴',
+      httpBaseUrl: 'https://chat.example.com',
+      wsUrl: 'wss://chat.example.com/ws',
       accessToken: 'tok_abc_123',
-      tlsSha256: '93308e6bf1f1906055193ff3692b6f6149a921a960e6d8a4b5f6a37117e767a3',
-      botName: '夜绫',
+      tlsSha256: '',
+      roomId: 'alice',
+      botName: '星伴',
+      userName: '小明',
       botUin: '100000001',
       userUin: '200000001',
     );
     final uri = profile.toPairingUri();
-    expect(uri.startsWith('yeling://pair?d='), isTrue);
+    expect(uri.startsWith('astrchat://pair?d='), isTrue);
 
     final parsed = ServerProfile.tryParsePairing(uri);
     expect(parsed, isNotNull);
-    expect(parsed!.httpBaseUrl, 'https://hk.natfrp.cloud:23456');
-    expect(parsed.wsUrl, 'wss://hk.natfrp.cloud:23456/ws');
+    expect(parsed!.httpBaseUrl, 'https://chat.example.com');
+    expect(parsed.wsUrl, 'wss://chat.example.com/ws');
     expect(parsed.accessToken, 'tok_abc_123');
-    expect(parsed.normalizedPin, '93308E6BF1F1906055193FF3692B6F6149A921A960E6D8A4B5F6A37117E767A3');
+    expect(parsed.roomId, 'alice');
+    expect(parsed.botName, '星伴');
+    expect(parsed.userName, '小明');
+    expect(parsed.normalizedPin, '');
+
+    final legacyUri = profile.toPairingUri(legacyScheme: true);
+    expect(legacyUri.startsWith('yeling://pair?d='), isTrue);
+    final parsedLegacy = ServerProfile.tryParsePairing(legacyUri);
+    expect(parsedLegacy, isNotNull);
+    expect(parsedLegacy!.httpBaseUrl, 'https://chat.example.com');
+    expect(parsedLegacy.accessToken, 'tok_abc_123');
+  });
+
+  test('QuickAction and PushSettings serialize cleanly', () {
+    final actions = QuickAction.parseList([
+      {'id': 'a1', 'label': '查天气', 'command': '/weather', 'icon': 'wb_sunny'},
+      {'id': 'bad', 'label': '', 'command': '/x'},
+    ]);
+    expect(actions.length, 1);
+    expect(actions.first.label, '查天气');
+    expect(actions.first.iconData, Icons.wb_sunny_outlined);
+
+    final push = PushSettings.fromJson({
+      'bark_url': 'https://api.day.app/TestKey',
+      'bark_sound': 'calypso',
+      'notify_preview': false,
+    });
+    expect(push.isConfigured, isTrue);
+    expect(push.barkSound, 'calypso');
+    expect(push.notifyPreview, isFalse);
+  });
+
+  test('Message grouping and time divider helpers behave cleanly', () {
+    const m1 = ChatMessage(
+      seqId: 1,
+      onebotMsgId: 1001,
+      direction: 'bot',
+      senderUin: '1',
+      receiverUin: '2',
+      senderName: '星伴',
+      segments: [MessageSegment(type: 'text', text: '第一句')],
+      plainText: '第一句',
+      createdAt: 1700000000,
+    );
+    const m2 = ChatMessage(
+      seqId: 2,
+      onebotMsgId: 1002,
+      direction: 'bot',
+      senderUin: '1',
+      receiverUin: '2',
+      senderName: '星伴',
+      segments: [MessageSegment(type: 'text', text: '第二句')],
+      plainText: '第二句',
+      createdAt: 1700000020,
+    );
+    const m3 = ChatMessage(
+      seqId: 3,
+      onebotMsgId: 1003,
+      direction: 'bot',
+      senderUin: '1',
+      receiverUin: '2',
+      senderName: '星伴',
+      segments: [MessageSegment(type: 'text', text: '半小时后')],
+      plainText: '半小时后',
+      createdAt: 1700001800,
+    );
+    expect(shouldShowTimeDivider(null, m1), isTrue);
+    expect(shouldShowTimeDivider(m1, m2), isFalse);
+    expect(isCompactBurstContinuation(m1, m2), isTrue);
+    expect(shouldShowTimeDivider(m2, m3), isTrue);
+    expect(isCompactBurstContinuation(m2, m3), isFalse);
+    expect(formatMessageTimeDivider(m1.createdAt), isNotEmpty);
   });
 
   test('ChatMessage decodes text, record, and reply segments', () {
@@ -41,13 +117,13 @@ void main() {
       'direction': 'bot',
       'sender_uin': '100000001',
       'receiver_uin': '200000001',
-      'sender_name': '夜绫',
+      'sender_name': '星伴',
       'reply_to_msg_id': 100006,
-      'plain_text': '八点二十，马克思主义基本原理',
+      'plain_text': '你好呀',
       'created_at': 1795232038,
       'segments': [
         {'type': 'reply', 'id': 100006},
-        {'type': 'text', 'text': '八点二十，马克思主义基本原理'},
+        {'type': 'text', 'text': '你好呀'},
         {'type': 'record', 'media_id': 'abc', 'url': '/api/v1/media/abc', 'size_bytes': 12000},
       ],
     });
@@ -66,11 +142,11 @@ void main() {
     await tester.pumpWidget(
       const MaterialApp(
         home: Scaffold(
-          body: YelingAvatar(fallbackText: '夜绫', radius: 20),
+          body: YelingAvatar(fallbackText: '星伴', radius: 20),
         ),
       ),
     );
-    expect(find.text('夜'), findsOneWidget);
+    expect(find.text('星'), findsOneWidget);
 
     final tinyPng = Uint8List.fromList([
       0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
@@ -86,11 +162,11 @@ void main() {
     await tester.pumpWidget(
       MaterialApp(
         home: Scaffold(
-          body: YelingAvatar(fallbackText: '夜绫', avatarBytes: tinyPng, radius: 20),
+          body: YelingAvatar(fallbackText: '星伴', avatarBytes: tinyPng, radius: 20),
         ),
       ),
     );
-    expect(find.text('夜'), findsNothing);
+    expect(find.text('星'), findsNothing);
     final avatar = tester.widget<CircleAvatar>(find.byType(CircleAvatar));
     expect(avatar.backgroundImage, isA<MemoryImage>());
   });

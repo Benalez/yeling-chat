@@ -508,3 +508,43 @@ async def test_ws_presence_background_triggers_coalesced_push(tmp_path: Path) ->
             assert ws.receive_json()["type"] == "message"
             await asyncio.sleep(0.18)
             assert len(fake_push.calls) == 1
+
+
+def test_dynamic_profile_quick_actions_and_push_settings_api(tmp_path: Path) -> None:
+    cfg = _build_cfg(tmp_path)
+    app = create_app(cfg)
+    headers = {"Authorization": "Bearer secret-test-token"}
+
+    with TestClient(app) as client:
+        upd = client.put(
+            "/api/v1/profile",
+            headers=headers,
+            json={
+                "bot_name": "星伴",
+                "user_name": "旅人",
+                "quick_actions": [{"id": "q1", "label": "天气", "command": "/weather"}],
+            },
+        )
+        assert upd.status_code == 200
+        body = upd.json()
+        assert body["bot_name"] == "星伴"
+        assert body["user_name"] == "旅人"
+        assert body["quick_actions"] == [{"id": "q1", "label": "天气", "command": "/weather", "icon": "bolt"}]
+
+        push_put = client.put(
+            "/api/v1/settings/push",
+            headers=headers,
+            json={
+                "bark_url": "https://api.day.app/DemoKey",
+                "bark_sound": "calypso",
+                "bark_group": "astrchat",
+                "notify_preview": False,
+            },
+        )
+        assert push_put.status_code == 200
+        assert push_put.json()["push_configured"] is True
+
+        push_get = client.get("/api/v1/settings/push", headers=headers)
+        assert push_get.status_code == 200
+        assert push_get.json()["push"]["bark_sound"] == "calypso"
+        assert push_get.json()["push"]["notify_preview"] is False
