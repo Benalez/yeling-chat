@@ -347,4 +347,78 @@ describe("ChatRoomDO end-to-end gateway", () => {
     expect(healthRes.status).toBe(200);
     expect(bridgeWs.parsedMessages().some((m) => m.type === "bridge_health_sync")).toBe(true);
   });
+
+  it("supports sticker rename, sticker intent plain_text, webhook push, and proactive_test endpoint", async () => {
+    const { room, pushCalls, authHeaders } = createTestHarness({
+      WEBHOOK_URL: "https://push.example.com/hook",
+    });
+
+    // 1. Upload GIF sticker and rename it via PATCH
+    const tinyGif = new Uint8Array([0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0x01, 0x00, 0x01, 0x00]);
+    const stFd = new FormData();
+    stFd.append("file", new File([tinyGif], "raw_123456.gif", { type: "image/gif" }));
+    const up = await room.fetch(
+      new Request("https://chat.example.com/api/v1/stickers?label=原名", {
+        method: "POST",
+        headers: authHeaders,
+        body: stFd,
+      })
+    );
+    expect(up.status).toBe(200);
+    const stId = ((await up.json()) as { sticker: { id: string } }).sticker.id;
+
+    const ren = await room.fetch(
+      new Request(`https://chat.example.com/api/v1/stickers/${stId}`, {
+        method: "PATCH",
+        headers: { ...authHeaders, "Content-Type": "application/json" },
+        body: JSON.stringify({ label: "委屈哭哭" }),
+      })
+    );
+    expect(ren.status).toBe(200);
+    expect((await ren.json()) as Record<string, unknown>).toMatchObject({
+      ok: true,
+      updated: true,
+      sticker: { id: stId, label: "委屈哭哭" },
+    });
+
+    // 2. Sending a named sticker preserves sticker_name and populates plain_text for intent
+    const sendSticker = await room.fetch(
+      new Request("https://chat.example.com/api/v1/messages/send", {
+        method: "POST",
+        headers: { ...authHeaders, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          segments: [
+            {
+              type: "image",
+              media_id: stId,
+              is_sticker: true,
+              sticker_name: "委屈哭哭",
+            },
+          ],
+          client_msg_id: "cid-sticker-1",
+        }),
+      })
+    );
+    expect(sendSticker.status).toBe(200);
+    const sendBody = (await sendSticker.json()) as {
+      message: { plain_text: string; segments: Array<Record<string, unknown>> };
+    };
+    expect(sendBody.message.plain_text).toContain("[表情:委屈哭哭]");
+    expect(sendBody.message.segments[0].sticker_name).toBe("委屈哭哭");
+
+    // 3. Immediate proactive_test persists bot message and delivers webhook push
+    const proRes = await room.fetch(
+      new Request("https://chat.example.com/api/v1/messages/proactive_test", {
+        method: "POST",
+        headers: { ...authHeaders, "Content-Type": "application/json" },
+        body: JSON.stringify({ text: "主动问候测试", delay_seconds: 0, force_push: true }),
+      })
+    );
+    expect(proRes.status).toBe(200);
+    const proBody = (await proRes.json()) as { ok: boolean; message: { plain_text: string } };
+    expect(proBody.ok).toBe(true);
+    expect(proBody.message.plain_text).toBe("主动问候测试");
+    expect(pushCalls).toHaveLength(1);
+    expect(pushCalls[0].url).toBe("https://push.example.com/hook");
+  });
 });

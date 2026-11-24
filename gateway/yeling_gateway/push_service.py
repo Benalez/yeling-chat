@@ -1,4 +1,4 @@
-"""Offline push notification bridge for Bark (iOS) and ntfy (Android/iOS)."""
+"""Offline push notification bridge for Bark (iOS), ntfy (Android/iOS/Desktop), and universal Webhooks."""
 
 from __future__ import annotations
 
@@ -20,6 +20,10 @@ def format_notification_body(
     text = plain_text.strip()
     if text:
         return text[:120] + ("..." if len(text) > 120 else "")
+    for seg in segments:
+        s_name = str(seg.get("sticker_name") or seg.get("summary") or "").strip().strip("[]")
+        if s_name:
+            return f"[表情:{s_name}]"
     kinds = [str(seg.get("type", "")) for seg in segments]
     if "image" in kinds:
         return "[图片]"
@@ -33,7 +37,7 @@ def format_notification_body(
 
 
 class OfflinePushService:
-    """Delivers wake-up alerts via Bark or ntfy when no mobile socket is connected."""
+    """Delivers wake-up alerts via Bark, ntfy (UTF-8 JSON), or universal Webhook."""
 
     def __init__(self, config: PushConfig) -> None:
         self.config = config
@@ -42,6 +46,7 @@ class OfflinePushService:
         return bool(
             self.config.bark_url.strip()
             or (self.config.ntfy_url.strip() and self.config.ntfy_topic.strip())
+            or self.config.webhook_url.strip()
         )
 
     async def notify(self, *, title: str, body: str) -> dict[str, Any]:
@@ -51,7 +56,7 @@ class OfflinePushService:
             payload: dict[str, Any] = {
                 "title": title,
                 "body": body,
-                "group": self.config.bark_group or "yeling",
+                "group": self.config.bark_group or "astrchat",
                 "sound": self.config.bark_sound or "minuet",
                 "isArchive": 1,
             }
@@ -65,26 +70,43 @@ class OfflinePushService:
                 logger.warning("Bark push failed: %s", exc)
                 results["bark"] = {"ok": False, "error": str(exc)}
 
+        # Use ntfy JSON publish API so UTF-8 Chinese titles & emojis render cleanly across Android/iOS/Desktop.
         ntfy_base = self.config.ntfy_url.strip().rstrip("/")
         ntfy_topic = self.config.ntfy_topic.strip().strip("/")
         if ntfy_base and ntfy_topic:
-            target = f"{ntfy_base}/{ntfy_topic}"
-            headers = {
-                "Title": title.encode("utf-8").decode("latin-1", errors="ignore") or "Yeling",
-                "Tags": "speech_balloon",
+            ntfy_payload: dict[str, Any] = {
+                "topic": ntfy_topic,
+                "title": title or "AstrChat",
+                "message": body,
+                "tags": ["speech_balloon"],
             }
             if self.config.app_url_scheme.strip():
-                headers["Click"] = self.config.app_url_scheme.strip()
+                ntfy_payload["click"] = self.config.app_url_scheme.strip()
             try:
                 async with httpx.AsyncClient(timeout=10.0) as client:
-                    resp = await client.post(
-                        target,
-                        content=body.encode("utf-8"),
-                        headers=headers,
-                    )
+                    resp = await client.post(ntfy_base, json=ntfy_payload)
                 results["ntfy"] = {"ok": resp.is_success, "status": resp.status_code}
             except Exception as exc:  # noqa: BLE001
                 logger.warning("ntfy push failed: %s", exc)
                 results["ntfy"] = {"ok": False, "error": str(exc)}
+
+        webhook_url = self.config.webhook_url.strip()
+        if webhook_url:
+            wh_payload: dict[str, Any] = {
+                "title": title or "AstrChat",
+                "body": body,
+                "message": body,
+                "text": f"{title or 'AstrChat'}: {body}",
+                "desp": body,
+                "app": "AstrChat",
+                "url": self.config.app_url_scheme.strip() or "astrchat://open",
+            }
+            try:
+                async with httpx.AsyncClient(timeout=10.0) as client:
+                    resp = await client.post(webhook_url, json=wh_payload)
+                results["webhook"] = {"ok": resp.is_success, "status": resp.status_code}
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Webhook push failed: %s", exc)
+                results["webhook"] = {"ok": False, "error": str(exc)}
 
         return results

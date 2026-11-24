@@ -5,11 +5,13 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:yeling_chat/models/chat_message.dart';
+import 'package:yeling_chat/models/custom_sticker.dart';
 import 'package:yeling_chat/models/push_settings.dart';
 import 'package:yeling_chat/models/quick_action.dart';
 import 'package:yeling_chat/models/server_profile.dart';
 import 'package:yeling_chat/screens/chat_screen.dart';
 import 'package:yeling_chat/services/face_catalog.dart';
+import 'package:yeling_chat/services/sticker_intent.dart';
 import 'package:yeling_chat/widgets/message_bubble.dart';
 import 'package:yeling_chat/widgets/yeling_avatar.dart';
 
@@ -209,5 +211,60 @@ void main() {
       shouldSubmitDesktopEnter(downEnter, composingValue, isShiftPressed: false),
       isFalse,
     );
+  });
+
+  test('Sticker intent extractor, GIF sniffer, and PushSettings webhook work cleanly', () {
+    expect(extractMeaningfulStickerName(label: '委屈哭哭'), '委屈哭哭');
+    expect(extractMeaningfulStickerName(filename: '抱抱.gif'), '抱抱');
+    expect(extractMeaningfulStickerName(filename: 'IMG_20261125_012345.jpg'), '');
+    expect(extractMeaningfulStickerName(filename: 'image_picker_123456.gif'), '');
+    expect(extractMeaningfulStickerName(filename: '9f8e7d6c5b4a3210.png'), '');
+
+    final gifMagic = Uint8List.fromList([0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0x01, 0x00]);
+    final sniffed = sniffImageFormat(gifMagic);
+    expect(sniffed, isNotNull);
+    expect(sniffed!.ext, '.gif');
+    expect(sniffed.mime, 'image/gif');
+
+    const sticker = CustomSticker(
+      id: 's1',
+      label: '摸摸头',
+      filename: 'abc.gif',
+      mimeType: 'image/gif',
+    );
+    expect(sticker.isGif, isTrue);
+    expect(sticker.semanticName, '摸摸头');
+
+    final msg = ChatMessage(
+      seqId: 9,
+      onebotMsgId: 100009,
+      direction: 'user',
+      senderUin: '2',
+      receiverUin: '1',
+      senderName: '我',
+      segments: const [
+        MessageSegment(
+          type: 'image',
+          mediaId: 'm1',
+          filename: 'm1.gif',
+          mimeType: 'image/gif',
+          isSticker: true,
+          stickerName: '摸摸头',
+        ),
+      ],
+      plainText: '',
+      createdAt: 1700000000,
+    );
+    expect(msg.quotePreview, '[表情: 摸摸头]');
+
+    final whPush = PushSettings.fromJson({
+      'webhook_url': 'https://push.example.com/hook',
+    });
+    expect(whPush.isConfigured, isTrue);
+    expect(whPush.toJson()['webhook_url'], 'https://push.example.com/hook');
+
+    expect(FaceCatalog.items.length, greaterThanOrEqualTo(45));
+    FaceCatalog.recordRecent('179');
+    expect(FaceCatalog.recentFaces.first.id, '179');
   });
 }

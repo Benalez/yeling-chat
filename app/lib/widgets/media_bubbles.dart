@@ -277,13 +277,63 @@ class _PinnedImageBubbleState extends State<PinnedImageBubble> {
           isCustomSticker: isCustomSticker,
           imageSize: resolved.size,
         );
+        final isGif = widget.segment.isGif ||
+            resolved.file.path.toLowerCase().endsWith('.gif');
+        final stickerTag = widget.segment.effectiveStickerName;
         return GestureDetector(
           onTap: () => _openFullScreen(resolved.file),
           child: ClipRRect(
             borderRadius: BorderRadius.circular(12),
-            child: ConstrainedBox(
-              constraints: constraints,
-              child: Image.file(resolved.file, fit: BoxFit.contain),
+            child: Stack(
+              children: [
+                ConstrainedBox(
+                  constraints: constraints,
+                  child: Image.file(
+                    resolved.file,
+                    fit: BoxFit.contain,
+                    gaplessPlayback: true,
+                  ),
+                ),
+                if (isGif)
+                  Positioned(
+                    top: 6,
+                    left: 6,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
+                      decoration: BoxDecoration(
+                        color: Colors.black.withValues(alpha: 0.56),
+                        borderRadius: BorderRadius.circular(5),
+                      ),
+                      child: const Text(
+                        'GIF',
+                        style: TextStyle(
+                          color: Colors.white,
+                          fontSize: 9.5,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                  ),
+                if (stickerTag.isNotEmpty)
+                  Positioned(
+                    right: 5,
+                    bottom: 5,
+                    child: Container(
+                      constraints: const BoxConstraints(maxWidth: 110),
+                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                      decoration: BoxDecoration(
+                        color: Colors.black.withValues(alpha: 0.52),
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Text(
+                        stickerTag,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(color: Colors.white, fontSize: 10),
+                      ),
+                    ),
+                  ),
+              ],
             ),
           ),
         );

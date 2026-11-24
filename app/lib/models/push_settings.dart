@@ -6,6 +6,7 @@ class PushSettings {
     this.appUrlScheme = 'astrchat://open',
     this.ntfyUrl = '',
     this.ntfyTopic = '',
+    this.webhookUrl = '',
     this.offlineGraceSeconds = 1.5,
     this.notifyPreview = true,
   });
@@ -16,6 +17,7 @@ class PushSettings {
   final String appUrlScheme;
   final String ntfyUrl;
   final String ntfyTopic;
+  final String webhookUrl;
   final double offlineGraceSeconds;
   final bool notifyPreview;
 
@@ -34,7 +36,8 @@ class PushSettings {
 
   bool get isConfigured =>
       barkUrl.trim().isNotEmpty ||
-      (ntfyUrl.trim().isNotEmpty && ntfyTopic.trim().isNotEmpty);
+      (ntfyUrl.trim().isNotEmpty && ntfyTopic.trim().isNotEmpty) ||
+      webhookUrl.trim().isNotEmpty;
 
   PushSettings copyWith({
     String? barkUrl,
@@ -43,6 +46,7 @@ class PushSettings {
     String? appUrlScheme,
     String? ntfyUrl,
     String? ntfyTopic,
+    String? webhookUrl,
     double? offlineGraceSeconds,
     bool? notifyPreview,
   }) {
@@ -53,6 +57,7 @@ class PushSettings {
       appUrlScheme: appUrlScheme ?? this.appUrlScheme,
       ntfyUrl: ntfyUrl ?? this.ntfyUrl,
       ntfyTopic: ntfyTopic ?? this.ntfyTopic,
+      webhookUrl: webhookUrl ?? this.webhookUrl,
       offlineGraceSeconds: offlineGraceSeconds ?? this.offlineGraceSeconds,
       notifyPreview: notifyPreview ?? this.notifyPreview,
     );
@@ -65,6 +70,7 @@ class PushSettings {
         'app_url_scheme': appUrlScheme.trim().isEmpty ? 'astrchat://open' : appUrlScheme.trim(),
         'ntfy_url': ntfyUrl.trim(),
         'ntfy_topic': ntfyTopic.trim(),
+        'webhook_url': webhookUrl.trim(),
         'offline_grace_seconds': offlineGraceSeconds,
         'notify_preview': notifyPreview,
       };
@@ -77,6 +83,7 @@ class PushSettings {
       appUrlScheme: (json['app_url_scheme'] ?? 'astrchat://open').toString().trim(),
       ntfyUrl: (json['ntfy_url'] ?? '').toString().trim(),
       ntfyTopic: (json['ntfy_topic'] ?? '').toString().trim(),
+      webhookUrl: (json['webhook_url'] ?? '').toString().trim(),
       offlineGraceSeconds: (json['offline_grace_seconds'] as num?)?.toDouble() ?? 1.5,
       notifyPreview: json['notify_preview'] != false,
     );

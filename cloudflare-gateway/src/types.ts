@@ -8,6 +8,7 @@ export interface Env {
   BARK_URL?: string;
   NTFY_URL?: string;
   NTFY_TOPIC?: string;
+  WEBHOOK_URL?: string;
 
   // Vars (wrangler.toml)
   BOT_NAME?: string;
@@ -44,6 +45,7 @@ export interface PushSettings {
   app_url_scheme: string;
   ntfy_url: string;
   ntfy_topic: string;
+  webhook_url: string;
   offline_grace_seconds: number;
   notify_preview: boolean;
 }
@@ -59,6 +61,9 @@ export interface MessageSegment {
   sha256?: string;
   id?: string | number;
   name?: string;
+  is_sticker?: boolean;
+  sticker_name?: string;
+  summary?: string;
   [key: string]: unknown;
 }
 

@@ -92,6 +92,8 @@ class MessageBubble extends StatefulWidget {
     this.onRetry,
     this.onAvatarDoubleTap,
     this.onSwipeReply,
+    this.reactions = const [],
+    this.onReactionTap,
   });
 
   final ChatMessage message;
@@ -106,6 +108,8 @@ class MessageBubble extends StatefulWidget {
   final VoidCallback? onRetry;
   final VoidCallback? onAvatarDoubleTap;
   final VoidCallback? onSwipeReply;
+  final List<String> reactions;
+  final ValueChanged<String>? onReactionTap;
 
   @override
   State<MessageBubble> createState() => _MessageBubbleState();
@@ -345,6 +349,37 @@ class _MessageBubbleState extends State<MessageBubble> {
                           ),
                         ],
                       ),
+                      if (widget.reactions.isNotEmpty)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 4),
+                          child: Wrap(
+                            spacing: 4,
+                            runSpacing: 4,
+                            alignment: isUser ? WrapAlignment.end : WrapAlignment.start,
+                            children: [
+                              for (final emoji in widget.reactions)
+                                GestureDetector(
+                                  onTap: widget.onReactionTap == null
+                                      ? null
+                                      : () => widget.onReactionTap!(emoji),
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                                    decoration: BoxDecoration(
+                                      color: isDark
+                                          ? Colors.white.withValues(alpha: 0.10)
+                                          : palette.accent.withValues(alpha: 0.10),
+                                      borderRadius: BorderRadius.circular(12),
+                                      border: Border.all(
+                                        color: palette.accent.withValues(alpha: 0.25),
+                                        width: 0.7,
+                                      ),
+                                    ),
+                                    child: Text(emoji, style: const TextStyle(fontSize: 13)),
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
                     ],
                   ),
                 ),

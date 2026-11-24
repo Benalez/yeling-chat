@@ -604,7 +604,7 @@ def create_app(
             config.onebot.user_nickname = str(saved_prof["user_name"]).strip()[:40]
     saved_push = store.get_json_kv("push_settings")
     if isinstance(saved_push, dict):
-        for attr in ("bark_url", "bark_sound", "bark_group", "app_url_scheme", "ntfy_url", "ntfy_topic"):
+        for attr in ("bark_url", "bark_sound", "bark_group", "app_url_scheme", "ntfy_url", "ntfy_topic", "webhook_url"):
             if isinstance(saved_push.get(attr), str):
                 setattr(config.push, attr, saved_push[attr].strip())
         if isinstance(saved_push.get("offline_grace_seconds"), (int, float)):
@@ -987,6 +987,7 @@ def create_app(
                 "app_url_scheme": config.push.app_url_scheme,
                 "ntfy_url": config.push.ntfy_url,
                 "ntfy_topic": config.push.ntfy_topic,
+                "webhook_url": config.push.webhook_url,
                 "offline_grace_seconds": config.push.offline_grace_seconds,
                 "notify_preview": config.push.notify_preview,
             },
@@ -1005,7 +1006,7 @@ def create_app(
         if not isinstance(body, dict):
             raise HTTPException(status_code=400, detail="Body must be a JSON object")
 
-        for attr in ("bark_url", "bark_sound", "bark_group", "app_url_scheme", "ntfy_url", "ntfy_topic"):
+        for attr in ("bark_url", "bark_sound", "bark_group", "app_url_scheme", "ntfy_url", "ntfy_topic", "webhook_url"):
             if isinstance(body.get(attr), str):
                 setattr(config.push, attr, body[attr].strip())
         if isinstance(body.get("offline_grace_seconds"), (int, float)):
@@ -1020,6 +1021,7 @@ def create_app(
             "app_url_scheme": config.push.app_url_scheme,
             "ntfy_url": config.push.ntfy_url,
             "ntfy_topic": config.push.ntfy_topic,
+            "webhook_url": config.push.webhook_url,
             "offline_grace_seconds": config.push.offline_grace_seconds,
             "notify_preview": config.push.notify_preview,
         }
@@ -1122,6 +1124,26 @@ def create_app(
                 {"type": "stickers_updated", "data": {"stickers": items}}
             )
         return {"ok": True, "removed": removed, "stickers": items}
+
+    @app.patch("/api/v1/stickers/{sticker_id}")
+    @app.put("/api/v1/stickers/{sticker_id}")
+    async def rename_sticker(
+        sticker_id: str,
+        request: Request,
+        _: str = Depends(require_token),
+    ) -> dict[str, Any]:
+        try:
+            body = await request.json()
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(status_code=400, detail=f"Invalid JSON: {exc}") from exc
+        label = str(body.get("label") or "").strip() if isinstance(body, dict) else ""
+        items, updated = store.rename_custom_sticker(sticker_id, label)
+        if updated is None:
+            raise HTTPException(status_code=404, detail="Sticker not found")
+        await ws_manager.broadcast(
+            {"type": "stickers_updated", "data": {"stickers": items}}
+        )
+        return {"ok": True, "updated": True, "sticker": updated, "stickers": items}
 
     @app.get("/api/v1/pairing")
     async def pairing_info(
@@ -1245,12 +1267,80 @@ def create_app(
     @app.post("/api/v1/push/test")
     async def test_push(_: str = Depends(require_token)) -> dict[str, Any]:
         if not pusher.is_configured():
-            return {"ok": False, "detail": "No Bark or ntfy destination configured"}
+            return {"ok": False, "detail": "No Bark, ntfy, or Webhook destination configured"}
         res = await pusher.notify(
             title=config.onebot.bot_nickname,
             body=f"测试通知：{config.onebot.bot_nickname} 后台锁屏提醒已就绪",
         )
         return {"ok": True, "results": res}
+
+    @app.post("/api/v1/messages/proactive_test")
+    async def proactive_message_test(
+        request: Request,
+        _: str = Depends(require_token),
+    ) -> dict[str, Any]:
+        body: dict[str, Any] = {}
+        try:
+            raw = await request.body()
+            if raw.strip():
+                parsed = json.loads(raw.decode("utf-8"))
+                if isinstance(parsed, dict):
+                    body = parsed
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(status_code=400, detail=f"Invalid JSON: {exc}") from exc
+
+        text = str(body.get("text") or "").strip()[:300]
+        if not text:
+            text = f"嗨，{config.onebot.bot_nickname} 刚刚突然想到你了～ 这是一条主动消息推送测试 ✨"
+        delay_seconds = max(0.0, min(30.0, float(body.get("delay_seconds") or 0)))
+        force_push = body.get("force_push", True) is not False
+
+        async def _deliver_proactive() -> tuple[StoredMessage, dict[str, Any] | None]:
+            stored, _ = store.save_message(
+                direction="bot",
+                sender_uin=config.onebot.bot_uin,
+                receiver_uin=config.onebot.user_uin,
+                sender_name=config.onebot.bot_nickname,
+                segments=[{"type": "text", "text": text}],
+                plain_text=text,
+            )
+            await ws_manager.broadcast(
+                {"type": "message", "data": stored.to_app_dict(), "proactive": True}
+            )
+            push_res: dict[str, Any] | None = None
+            if pusher.is_configured() and (force_push or ws_manager.foreground_count() == 0):
+                push_body = format_notification_body(
+                    stored.plain_text,
+                    stored.segments,
+                    show_preview=config.push.notify_preview,
+                )
+                push_res = await pusher.notify(
+                    title=config.onebot.bot_nickname,
+                    body=push_body,
+                )
+            return stored, push_res
+
+        if delay_seconds > 0:
+            async def _delayed() -> None:
+                await asyncio.sleep(delay_seconds)
+                await _deliver_proactive()
+
+            asyncio.create_task(_delayed())
+            return {
+                "ok": True,
+                "scheduled": True,
+                "delay_seconds": delay_seconds,
+                "push_configured": pusher.is_configured(),
+            }
+
+        stored, push_res = await _deliver_proactive()
+        return {
+            "ok": True,
+            "scheduled": False,
+            "message": stored.to_app_dict(),
+            "push_configured": pusher.is_configured(),
+            "push_results": push_res,
+        }
 
     @app.websocket("/ws")
     async def mobile_ws(websocket: WebSocket) -> None:

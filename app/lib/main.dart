@@ -5,10 +5,12 @@ import 'screens/chat_screen.dart';
 import 'screens/pairing_screen.dart';
 import 'services/gateway_client.dart';
 import 'services/local_store.dart';
+import 'services/notification_service.dart';
 import 'theme/yeling_theme.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  await NotificationService.instance.init();
   final store = await LocalStore.open();
   runApp(AstrChatApp(store: store));
 }

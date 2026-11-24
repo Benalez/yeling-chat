@@ -36,26 +36,79 @@ const FACE_NAME_FALLBACK: Record<string, string> = {
   "4": "得意",
   "5": "流泪",
   "6": "害羞",
+  "7": "闭嘴",
+  "8": "睡",
   "9": "大哭",
+  "10": "尴尬",
+  "11": "发怒",
   "12": "调皮",
   "13": "呲牙",
   "15": "难过",
   "18": "抓狂",
+  "19": "吐",
   "20": "偷笑",
   "21": "可爱",
+  "22": "白眼",
+  "23": "傲慢",
+  "25": "困",
   "26": "惊恐",
   "27": "流汗",
+  "28": "憨笑",
+  "29": "悠闲",
+  "30": "奋斗",
   "31": "骂",
   "32": "疑问",
+  "33": "嘘",
+  "34": "晕",
+  "36": "衰",
+  "38": "敲打",
   "39": "再见",
+  "49": "拥抱",
+  "53": "蛋糕",
   "63": "玫瑰",
   "66": "爱心",
   "76": "赞",
+  "78": "握手",
   "99": "鼓掌",
+  "106": "委屈",
+  "107": "快哭了",
+  "109": "亲亲",
+  "111": "可怜",
+  "178": "斜眼笑",
   "179": "doge",
+  "277": "汪汪",
   "285": "摸鱼",
+  "297": "拜谢",
   "319": "比心",
+  "324": "吃瓜",
 };
+
+const GENERIC_STICKER_STEM_RE =
+  /^(?:img|dsc|pxl|screenshot|image_picker|scaled|mmexport|wx_camera|qq图片|wechatimg|file|photo|image|sticker|media|tmp|temp|cache)[_\-\s0-9]*$/i;
+
+function extractMeaningfulStickerName(rawLabel?: unknown, rawFilename?: unknown): string {
+  const candidates = [String(rawLabel ?? "").trim(), String(rawFilename ?? "").trim()];
+  for (const raw of candidates) {
+    if (!raw) continue;
+    const base = raw.split(/[\\/]/).pop() ?? raw;
+    const stem = base.replace(/\.(?:gif|webp|png|jpe?g|bmp|heic|avif)$/i, "").trim();
+    if (!stem || stem.length > 32) continue;
+    if (/^\d{5,}$/.test(stem)) continue;
+    if (/^[0-9a-f]{12,}$/i.test(stem)) continue;
+    if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(stem)) continue;
+    if (/^\d{4}[-_]?\d{2}[-_]?\d{2}[_\-\sT]?\d{2}[-_:]?\d{2}/.test(stem)) continue;
+    if (GENERIC_STICKER_STEM_RE.test(stem)) continue;
+    return stem;
+  }
+  return "";
+}
+
+interface ScheduledProactiveItem {
+  id: string;
+  text: string;
+  fire_at: number;
+  force_push: boolean;
+}
 
 interface MessageRow {
   seq_id: number;
@@ -315,6 +368,7 @@ export class ChatRoomDO {
       app_url_scheme: (this.env.APP_URL_SCHEME ?? "astrchat://open").trim() || "astrchat://open",
       ntfy_url: (this.env.NTFY_URL ?? "").trim(),
       ntfy_topic: (this.env.NTFY_TOPIC ?? "").trim(),
+      webhook_url: (this.env.WEBHOOK_URL ?? "").trim(),
       offline_grace_seconds: Math.max(0, Number(this.env.OFFLINE_GRACE_SECONDS ?? "1.5") || 1.5),
       notify_preview: String(this.env.NOTIFY_PREVIEW ?? "true").toLowerCase() !== "false",
     };
@@ -329,6 +383,7 @@ export class ChatRoomDO {
         app_url_scheme: typeof parsed.app_url_scheme === "string" ? parsed.app_url_scheme.trim() : defaults.app_url_scheme,
         ntfy_url: typeof parsed.ntfy_url === "string" ? parsed.ntfy_url.trim() : defaults.ntfy_url,
         ntfy_topic: typeof parsed.ntfy_topic === "string" ? parsed.ntfy_topic.trim() : defaults.ntfy_topic,
+        webhook_url: typeof parsed.webhook_url === "string" ? parsed.webhook_url.trim() : defaults.webhook_url,
         offline_grace_seconds:
           typeof parsed.offline_grace_seconds === "number" && Number.isFinite(parsed.offline_grace_seconds)
             ? Math.max(0, Math.min(30, parsed.offline_grace_seconds))
@@ -560,6 +615,14 @@ export class ChatRoomDO {
       } else if (["image", "record", "file", "video"].includes(kind)) {
         const mediaId = String(seg.media_id ?? "").trim();
         const meta = mediaId ? this.media.getMeta(mediaId) : null;
+        const isSticker = Boolean(seg.is_sticker);
+        const stickerName =
+          kind === "image"
+            ? extractMeaningfulStickerName(
+                seg.sticker_name ?? seg.summary,
+                isSticker ? seg.filename ?? meta?.filename : ""
+              )
+            : "";
         if (meta) {
           normalized.push({
             type: kind,
@@ -571,9 +634,19 @@ export class ChatRoomDO {
             sha256: meta.sha256,
             url: meta.url,
             created_at: meta.created_at,
+            ...(isSticker ? { is_sticker: true } : {}),
+            ...(stickerName ? { sticker_name: stickerName, summary: `[${stickerName}]` } : {}),
           });
         } else if (seg.url) {
-          normalized.push({ type: kind, url: String(seg.url) });
+          normalized.push({
+            type: kind,
+            url: String(seg.url),
+            ...(isSticker ? { is_sticker: true } : {}),
+            ...(stickerName ? { sticker_name: stickerName, summary: `[${stickerName}]` } : {}),
+          });
+        }
+        if (stickerName) {
+          plainParts.push(`[表情:${stickerName}]`);
         }
       }
     }
@@ -654,14 +727,55 @@ export class ChatRoomDO {
     }
   }
 
-  // ---- Coalesced Offline Push via DO Alarm ----
+  // ---- Coalesced Offline Push & Scheduled Proactive Test via DO Alarm ----
+
+  private getScheduledProactive(): ScheduledProactiveItem[] {
+    const raw = this.getKv("scheduled_proactive");
+    if (!raw) return [];
+    try {
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? (parsed as ScheduledProactiveItem[]) : [];
+    } catch {
+      return [];
+    }
+  }
+
+  private setScheduledProactive(items: ScheduledProactiveItem[]): void {
+    this.setKv("scheduled_proactive", JSON.stringify(items.slice(-20)));
+  }
+
+  private async scheduleEarliestAlarm(candidateMs?: number): Promise<void> {
+    const candidates: number[] = [];
+    if (candidateMs !== undefined && Number.isFinite(candidateMs)) {
+      candidates.push(candidateMs);
+    }
+    const existing = await this.ctx.storage.getAlarm();
+    if (existing !== null && existing > Date.now() - 2000) {
+      candidates.push(existing);
+    }
+    for (const item of this.getScheduledProactive()) {
+      if (Number.isFinite(item.fire_at)) {
+        candidates.push(item.fire_at);
+      }
+    }
+    if (candidates.length > 0) {
+      const target = Math.min(...candidates);
+      await this.ctx.storage.setAlarm(Math.max(Date.now() + 50, target));
+    }
+  }
 
   private async cancelPendingPush(): Promise<void> {
     this.setKv("pending_push", "[]");
-    try {
-      await this.ctx.storage.deleteAlarm();
-    } catch {
-      // ignore if alarm not set
+    const proactive = this.getScheduledProactive();
+    if (proactive.length === 0) {
+      try {
+        await this.ctx.storage.deleteAlarm();
+      } catch {
+        // ignore if alarm not set
+      }
+    } else {
+      const earliest = Math.min(...proactive.map((p) => p.fire_at));
+      await this.ctx.storage.setAlarm(Math.max(Date.now() + 50, earliest));
     }
   }
 
@@ -691,14 +805,56 @@ export class ChatRoomDO {
 
     queue.push({ plain_text: msg.plain_text, segments: msg.segments });
     this.setKv("pending_push", JSON.stringify(queue.slice(-10)));
+    await this.scheduleEarliestAlarm(Date.now() + Math.round(graceSec * 1000));
+  }
 
-    const existingAlarm = await this.ctx.storage.getAlarm();
-    if (existingAlarm === null || existingAlarm <= Date.now()) {
-      await this.ctx.storage.setAlarm(Date.now() + Math.round(graceSec * 1000));
+  private async emitProactiveMessage(
+    text: string,
+    forcePush: boolean
+  ): Promise<{ message: StoredMessage; pushResults: Record<string, unknown> | null }> {
+    const prof = this.getProfileSettings();
+    const cleanText = text.trim() || `嗨，${prof.bot_name} 刚刚想到你了～ 这是一条主动消息推送测试 ✨`;
+    const { message } = this.saveMessage({
+      direction: "bot",
+      senderUin: prof.bot_uin,
+      receiverUin: prof.user_uin,
+      senderName: prof.bot_name,
+      segments: [{ type: "text", text: cleanText }],
+      plainText: cleanText,
+    });
+    this.broadcastToClients({ type: "message", data: message, proactive: true });
+
+    let pushResults: Record<string, unknown> | null = null;
+    const pushCfg = this.getPushSettings();
+    if (isPushConfigured(pushCfg) && (forcePush || this.foregroundClientCount() === 0)) {
+      const body = formatNotificationBody(message.plain_text, message.segments, pushCfg.notify_preview);
+      pushResults = await sendPushNotification(pushCfg, prof.bot_name, body, this.fetchFn);
     }
+    return { message, pushResults };
   }
 
   async alarm(): Promise<void> {
+    const now = Date.now();
+
+    // 1. Fire any due scheduled proactive test messages
+    const scheduled = this.getScheduledProactive();
+    const due: ScheduledProactiveItem[] = [];
+    const remaining: ScheduledProactiveItem[] = [];
+    for (const item of scheduled) {
+      if (item.fire_at <= now + 200) {
+        due.push(item);
+      } else {
+        remaining.push(item);
+      }
+    }
+    if (due.length > 0) {
+      this.setScheduledProactive(remaining);
+      for (const item of due) {
+        await this.emitProactiveMessage(item.text, item.force_push);
+      }
+    }
+
+    // 2. Flush pending coalesced offline pushes
     let queue: PendingPushItem[] = [];
     try {
       const raw = this.getKv("pending_push");
@@ -711,15 +867,20 @@ export class ChatRoomDO {
     }
     this.setKv("pending_push", "[]");
 
-    if (queue.length === 0) return;
-    if (this.foregroundClientCount() > 0) return;
+    if (queue.length > 0 && this.foregroundClientCount() === 0) {
+      const pushCfg = this.getPushSettings();
+      if (isPushConfigured(pushCfg)) {
+        const prof = this.getProfileSettings();
+        const body = formatCoalescedPushBody(queue, pushCfg.notify_preview);
+        await sendPushNotification(pushCfg, prof.bot_name, body, this.fetchFn);
+      }
+    }
 
-    const pushCfg = this.getPushSettings();
-    if (!isPushConfigured(pushCfg)) return;
-
-    const prof = this.getProfileSettings();
-    const body = formatCoalescedPushBody(queue, pushCfg.notify_preview);
-    await sendPushNotification(pushCfg, prof.bot_name, body, this.fetchFn);
+    // 3. Re-arm alarm if future proactive items remain
+    if (remaining.length > 0) {
+      const nextAt = Math.min(...remaining.map((r) => r.fire_at));
+      await this.ctx.storage.setAlarm(Math.max(Date.now() + 50, nextAt));
+    }
   }
 
   // ---- Auth helpers ----
@@ -854,9 +1015,12 @@ export class ChatRoomDO {
     if (path === "/api/v1/stickers" && method === "POST") {
       return this.handleUploadSticker(request, url);
     }
-    const stickerDelMatch = path.match(/^\/api\/v1\/stickers\/([^/]+)$/);
-    if (stickerDelMatch && method === "DELETE") {
-      return this.handleDeleteSticker(decodeURIComponent(stickerDelMatch[1]));
+    const stickerItemMatch = path.match(/^\/api\/v1\/stickers\/([^/]+)$/);
+    if (stickerItemMatch && method === "DELETE") {
+      return this.handleDeleteSticker(decodeURIComponent(stickerItemMatch[1]));
+    }
+    if (stickerItemMatch && (method === "PATCH" || method === "PUT")) {
+      return this.handleRenameSticker(decodeURIComponent(stickerItemMatch[1]), request);
     }
 
     // Pairing
@@ -891,6 +1055,9 @@ export class ChatRoomDO {
     }
     if (path === "/api/v1/messages/read" && method === "POST") {
       return this.handleMarkRead(request);
+    }
+    if (path === "/api/v1/messages/proactive_test" && method === "POST") {
+      return this.handleProactiveTest(request);
     }
 
     // Media
@@ -989,6 +1156,7 @@ export class ChatRoomDO {
       app_url_scheme: typeof body.app_url_scheme === "string" ? body.app_url_scheme.trim() : current.app_url_scheme,
       ntfy_url: typeof body.ntfy_url === "string" ? body.ntfy_url.trim() : current.ntfy_url,
       ntfy_topic: typeof body.ntfy_topic === "string" ? body.ntfy_topic.trim() : current.ntfy_topic,
+      webhook_url: typeof body.webhook_url === "string" ? body.webhook_url.trim() : current.webhook_url,
       offline_grace_seconds:
         typeof body.offline_grace_seconds === "number" && Number.isFinite(body.offline_grace_seconds)
           ? Math.max(0, Math.min(30, body.offline_grace_seconds))
@@ -1125,6 +1293,82 @@ export class ChatRoomDO {
       this.broadcastToClients({ type: "stickers_updated", data: { stickers: filtered } });
     }
     return jsonResponse({ ok: true, removed, stickers: filtered });
+  }
+
+  private async handleRenameSticker(stickerId: string, request: Request): Promise<Response> {
+    let body: { label?: string };
+    try {
+      body = (await request.json()) as { label?: string };
+    } catch {
+      return jsonResponse({ detail: "Invalid JSON body" }, 400);
+    }
+    const target = stickerId.trim();
+    const nextLabel = String(body.label ?? "").trim().slice(0, 40);
+    const current = this.listCustomStickers();
+    let updated = false;
+    const nextList = current.map((s) => {
+      if (s.media_id === target) {
+        updated = true;
+        return { media_id: s.media_id, label: nextLabel, created_at: s.created_at };
+      }
+      return { media_id: s.media_id, label: s.label, created_at: s.created_at };
+    });
+    if (updated) {
+      this.setKv("custom_stickers", JSON.stringify(nextList));
+      const refreshed = this.listCustomStickers();
+      this.broadcastToClients({ type: "stickers_updated", data: { stickers: refreshed } });
+      const item = refreshed.find((s) => s.media_id === target) ?? null;
+      return jsonResponse({ ok: true, updated: true, sticker: item, stickers: refreshed });
+    }
+    return jsonResponse({ ok: false, detail: "Sticker not found" }, 404);
+  }
+
+  private async handleProactiveTest(request: Request): Promise<Response> {
+    let body: { text?: string; delay_seconds?: number; force_push?: boolean } = {};
+    try {
+      const raw = await request.text();
+      if (raw.trim()) {
+        body = JSON.parse(raw) as typeof body;
+      }
+    } catch {
+      return jsonResponse({ detail: "Invalid JSON body" }, 400);
+    }
+
+    const prof = this.getProfileSettings();
+    const text =
+      typeof body.text === "string" && body.text.trim()
+        ? body.text.trim().slice(0, 300)
+        : `嗨，${prof.bot_name} 刚刚突然想到你了～ 这是一条主动消息推送测试 ✨`;
+    const delaySec = Math.max(0, Math.min(30, Number(body.delay_seconds ?? 0) || 0));
+    const forcePush = body.force_push !== false;
+
+    if (delaySec > 0) {
+      const fireAt = Date.now() + Math.round(delaySec * 1000);
+      const list = this.getScheduledProactive();
+      list.push({
+        id: `pro_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+        text,
+        fire_at: fireAt,
+        force_push: forcePush,
+      });
+      this.setScheduledProactive(list);
+      await this.scheduleEarliestAlarm(fireAt);
+      return jsonResponse({
+        ok: true,
+        scheduled: true,
+        delay_seconds: delaySec,
+        push_configured: isPushConfigured(this.getPushSettings()),
+      });
+    }
+
+    const { message, pushResults } = await this.emitProactiveMessage(text, forcePush);
+    return jsonResponse({
+      ok: true,
+      scheduled: false,
+      message,
+      push_configured: isPushConfigured(this.getPushSettings()),
+      push_results: pushResults,
+    });
   }
 
   private handlePairing(url: URL): Response {

@@ -15,9 +15,11 @@ import '../models/chat_message.dart';
 import '../models/server_profile.dart';
 import '../services/face_catalog.dart';
 import '../services/gateway_client.dart';
+import '../services/notification_service.dart';
 import '../theme/yeling_theme.dart';
 import '../widgets/custom_sticker_sheet.dart';
 import '../widgets/message_bubble.dart';
+import '../widgets/proactive_test_sheet.dart';
 import '../widgets/quick_actions_sheet.dart';
 import '../widgets/yeling_avatar.dart';
 import 'pairing_screen.dart';
@@ -119,12 +121,20 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   }
 
   StreamSubscription<String>? _pokeSub;
+  StreamSubscription<InAppBannerNotice>? _bannerSub;
+  Timer? _bannerTimer;
+  InAppBannerNotice? _activeBanner;
   Timer? _recordTicker;
+  final TextEditingController _searchCtrl = TextEditingController();
+  bool _searchOpen = false;
+  List<int> _searchMatchIndices = [];
+  int _searchCursor = 0;
   int _lastMsgCount = 0;
   int _unreadWhileScrolledUp = 0;
   bool _showScrollToBottom = false;
   ChatMessage? _replyTarget;
   int? _highlightMsgId;
+  String? _highlightStableKey;
 
   bool _showFaceDrawer = false;
   bool _showToolsDrawer = false;
@@ -150,6 +160,15 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         SnackBar(content: Text(text), duration: const Duration(seconds: 2)),
       );
     });
+    _bannerSub = NotificationService.instance.onInAppBanner.listen((notice) {
+      if (!mounted) return;
+      HapticFeedback.lightImpact();
+      _bannerTimer?.cancel();
+      setState(() => _activeBanner = notice);
+      _bannerTimer = Timer(const Duration(seconds: 4), () {
+        if (mounted) setState(() => _activeBanner = null);
+      });
+    });
     _lastMsgCount = widget.gateway.messages.length;
     WidgetsBinding.instance.addPostFrameCallback((_) => _scrollToBottom(jump: true));
   }
@@ -160,7 +179,10 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     widget.gateway.removeListener(_onGatewayUpdate);
     _scrollCtrl.removeListener(_onScroll);
     _pokeSub?.cancel();
+    _bannerSub?.cancel();
+    _bannerTimer?.cancel();
     _recordTicker?.cancel();
+    _searchCtrl.dispose();
     _inputCtrl.dispose();
     _inputFocusNode.dispose();
     _scrollCtrl.dispose();
@@ -249,21 +271,85 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     }
   }
 
-  void _scrollToOnebotId(int onebotMsgId) {
-    final idx = widget.gateway.messages.indexWhere((m) => m.onebotMsgId == onebotMsgId);
-    if (idx == -1 || !_scrollCtrl.hasClients) return;
-    final estOffset = (idx / widget.gateway.messages.length) * _scrollCtrl.position.maxScrollExtent;
+  void _scrollToMessageIndex(int idx, {String? stableKey, int? onebotMsgId}) {
+    final msgs = widget.gateway.messages;
+    if (idx < 0 || idx >= msgs.length || !_scrollCtrl.hasClients) return;
+    final ratio = msgs.length <= 1 ? 1.0 : idx / (msgs.length - 1);
+    final estOffset = ratio * _scrollCtrl.position.maxScrollExtent;
     _scrollCtrl.animateTo(
       estOffset.clamp(0.0, _scrollCtrl.position.maxScrollExtent),
       duration: const Duration(milliseconds: 280),
       curve: Curves.easeInOut,
     );
-    setState(() => _highlightMsgId = onebotMsgId);
+    setState(() {
+      _highlightMsgId = onebotMsgId;
+      _highlightStableKey = stableKey;
+    });
     Future<void>.delayed(const Duration(seconds: 2), () {
-      if (mounted && _highlightMsgId == onebotMsgId) {
-        setState(() => _highlightMsgId = null);
+      if (!mounted) return;
+      if ((onebotMsgId != null && _highlightMsgId == onebotMsgId) ||
+          (stableKey != null && _highlightStableKey == stableKey)) {
+        setState(() {
+          _highlightMsgId = null;
+          _highlightStableKey = null;
+        });
       }
     });
+  }
+
+  void _scrollToOnebotId(int onebotMsgId) {
+    final idx = widget.gateway.messages.indexWhere((m) => m.onebotMsgId == onebotMsgId);
+    if (idx == -1) return;
+    _scrollToMessageIndex(idx, onebotMsgId: onebotMsgId);
+  }
+
+  void _runChatSearch(String query) {
+    final q = query.trim().toLowerCase();
+    if (q.isEmpty) {
+      setState(() {
+        _searchMatchIndices = [];
+        _searchCursor = 0;
+      });
+      return;
+    }
+    final msgs = widget.gateway.messages;
+    final matches = <int>[];
+    for (var i = 0; i < msgs.length; i++) {
+      final m = msgs[i];
+      final hay = '${m.plainText} ${m.quotePreview}'.toLowerCase();
+      if (hay.contains(q)) {
+        matches.add(i);
+      }
+    }
+    setState(() {
+      _searchMatchIndices = matches;
+      _searchCursor = matches.isNotEmpty ? matches.length - 1 : 0;
+    });
+    if (matches.isNotEmpty) {
+      final targetIdx = matches[_searchCursor];
+      final target = msgs[targetIdx];
+      _scrollToMessageIndex(
+        targetIdx,
+        stableKey: target.stableKey,
+        onebotMsgId: target.onebotMsgId > 0 ? target.onebotMsgId : null,
+      );
+    }
+  }
+
+  void _stepChatSearch(int delta) {
+    if (_searchMatchIndices.isEmpty) return;
+    final next = (_searchCursor + delta) % _searchMatchIndices.length;
+    final resolved = next < 0 ? _searchMatchIndices.length - 1 : next;
+    setState(() => _searchCursor = resolved);
+    final idx = _searchMatchIndices[resolved];
+    if (idx < widget.gateway.messages.length) {
+      final target = widget.gateway.messages[idx];
+      _scrollToMessageIndex(
+        idx,
+        stableKey: target.stableKey,
+        onebotMsgId: target.onebotMsgId > 0 ? target.onebotMsgId : null,
+      );
+    }
   }
 
   Future<void> _sendText([String? overrideText]) async {
@@ -517,6 +603,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
 
   void _showMessageMenu(ChatMessage msg) {
     final imageSegs = msg.segments.where((s) => s.type == 'image').toList();
+    final activeReactions = widget.gateway.reactionsFor(msg);
     showModalBottomSheet<void>(
       context: context,
       showDragHandle: true,
@@ -524,16 +611,59 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
+            // QQ-style quick super-emoji reaction bar
+            Padding(
+              padding: const EdgeInsets.fromLTRB(14, 0, 14, 8),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceAround,
+                children: [
+                  for (final emoji in FaceCatalog.quickReactions)
+                    InkWell(
+                      borderRadius: BorderRadius.circular(20),
+                      onTap: () {
+                        HapticFeedback.selectionClick();
+                        widget.gateway.toggleReaction(msg, emoji);
+                        Navigator.pop(ctx);
+                      },
+                      child: Container(
+                        width: 42,
+                        height: 42,
+                        alignment: Alignment.center,
+                        decoration: BoxDecoration(
+                          color: activeReactions.contains(emoji)
+                              ? Theme.of(ctx).colorScheme.primary.withValues(alpha: 0.18)
+                              : Theme.of(ctx).colorScheme.onSurface.withValues(alpha: 0.06),
+                          shape: BoxShape.circle,
+                        ),
+                        child: Text(emoji, style: const TextStyle(fontSize: 21)),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+            const Divider(height: 1),
             if (imageSegs.isNotEmpty)
               ListTile(
                 leading: const Icon(Icons.bookmark_add_outlined),
-                title: Text(imageSegs.length > 1 ? '保存图片到表情包 (${imageSegs.length})' : '存为表情包'),
+                title: Text(imageSegs.length > 1 ? '保存图片到表情包 (${imageSegs.length})' : '存为表情包并命名'),
                 onTap: () async {
                   final messenger = ScaffoldMessenger.of(context);
                   Navigator.pop(ctx);
+                  String customLabel = '';
+                  if (imageSegs.length == 1 && mounted) {
+                    final entered = await promptStickerNameDialog(
+                      context,
+                      initialName: imageSegs.first.effectiveStickerName,
+                      title: '存为表情包 · 设置名称（可选）',
+                    );
+                    if (entered != null) customLabel = entered;
+                  }
                   var saved = 0;
                   for (final seg in imageSegs) {
-                    final added = await widget.gateway.addCustomStickerFromSegment(seg);
+                    final added = await widget.gateway.addCustomStickerFromSegment(
+                      seg,
+                      label: imageSegs.length == 1 ? customLabel : '',
+                    );
                     if (added != null) saved++;
                   }
                   if (!mounted) return;
@@ -580,6 +710,14 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                   );
                 },
               ),
+            ListTile(
+              leading: const Icon(Icons.delete_outline, color: Colors.redAccent),
+              title: const Text('删除本条消息（仅本地视图）', style: TextStyle(color: Colors.redAccent)),
+              onTap: () {
+                Navigator.pop(ctx);
+                widget.gateway.deleteLocalMessage(msg);
+              },
+            ),
           ],
         ),
       ),
@@ -713,6 +851,19 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
               ),
               actions: [
                 IconButton(
+                  tooltip: '搜索聊天记录',
+                  onPressed: () {
+                    setState(() {
+                      _searchOpen = !_searchOpen;
+                      if (!_searchOpen) {
+                        _searchCtrl.clear();
+                        _searchMatchIndices = [];
+                      }
+                    });
+                  },
+                  icon: Icon(_searchOpen ? Icons.search_off_rounded : Icons.search_rounded),
+                ),
+                IconButton(
                   tooltip: '戳一戳',
                   onPressed: _triggerPoke,
                   icon: const Icon(Icons.touch_app_outlined),
@@ -745,12 +896,11 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
           constraints: const BoxConstraints(maxWidth: 880),
           child: Column(
             children: [
+              if (widget.activeProfile.isDemo || _searchOpen)
+                SizedBox(height: MediaQuery.paddingOf(context).top + kToolbarHeight),
               if (widget.activeProfile.isDemo)
                 Container(
                   width: double.infinity,
-                  margin: EdgeInsets.only(
-                    top: MediaQuery.paddingOf(context).top + kToolbarHeight,
-                  ),
                   padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
                   decoration: BoxDecoration(
                     color: palette.accent.withValues(alpha: isDark ? 0.16 : 0.10),
@@ -797,6 +947,62 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                     ],
                   ),
                 ),
+              if (_searchOpen)
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                  decoration: BoxDecoration(
+                    color: isDark ? YelingTheme.cardDark : Colors.white,
+                    border: Border(
+                      bottom: BorderSide(color: isDark ? Colors.white12 : Colors.black12, width: 0.6),
+                    ),
+                  ),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: _searchCtrl,
+                          autofocus: true,
+                          onChanged: _runChatSearch,
+                          decoration: InputDecoration(
+                            hintText: '搜索聊天记录或表情名称…',
+                            isDense: true,
+                            prefixIcon: const Icon(Icons.search, size: 18),
+                            contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                            filled: true,
+                            fillColor: isDark
+                                ? Colors.white.withValues(alpha: 0.06)
+                                : Colors.black.withValues(alpha: 0.04),
+                            border: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(18),
+                              borderSide: BorderSide.none,
+                            ),
+                          ),
+                        ),
+                      ),
+                      if (_searchCtrl.text.trim().isNotEmpty) ...[
+                        const SizedBox(width: 8),
+                        Text(
+                          _searchMatchIndices.isEmpty
+                              ? '0/0'
+                              : '${_searchCursor + 1}/${_searchMatchIndices.length}',
+                          style: const TextStyle(fontSize: 12),
+                        ),
+                        IconButton(
+                          tooltip: '上一条',
+                          visualDensity: VisualDensity.compact,
+                          onPressed: _searchMatchIndices.isEmpty ? null : () => _stepChatSearch(-1),
+                          icon: const Icon(Icons.keyboard_arrow_up_rounded, size: 20),
+                        ),
+                        IconButton(
+                          tooltip: '下一条',
+                          visualDensity: VisualDensity.compact,
+                          onPressed: _searchMatchIndices.isEmpty ? null : () => _stepChatSearch(1),
+                          icon: const Icon(Icons.keyboard_arrow_down_rounded, size: 20),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
               Expanded(
                 child: Stack(
                   children: [
@@ -839,7 +1045,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                                 parent: AlwaysScrollableScrollPhysics(),
                               ),
                               padding: EdgeInsets.only(
-                                top: widget.activeProfile.isDemo
+                                top: (widget.activeProfile.isDemo || _searchOpen)
                                     ? 8
                                     : MediaQuery.paddingOf(context).top + kToolbarHeight + 8,
                                 bottom: 14,
@@ -867,14 +1073,20 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                                 final compact = isCompactBurstContinuation(prev, msg);
                                 final ref = widget.gateway.findByOnebotId(msg.replyToMsgId);
 
+                                final isHighlighted =
+                                    (_highlightMsgId != null && _highlightMsgId == msg.onebotMsgId) ||
+                                    (_highlightStableKey != null && _highlightStableKey == msg.stableKey);
+
                                 final bubble = MessageBubble(
                                   message: msg,
                                   gateway: widget.gateway,
                                   quotedMessage: ref,
-                                  highlighted: _highlightMsgId != null && _highlightMsgId == msg.onebotMsgId,
+                                  highlighted: isHighlighted,
                                   showHeader: !compact && !showDivider,
                                   showAvatar: !compact,
                                   compactTop: compact,
+                                  reactions: widget.gateway.reactionsFor(msg),
+                                  onReactionTap: (emoji) => widget.gateway.toggleReaction(msg, emoji),
                                   onQuoteTap: ref != null ? () => _scrollToOnebotId(ref.onebotMsgId) : null,
                                   onLongPress: () => _showMessageMenu(msg),
                                   onAvatarDoubleTap: _triggerPoke,
@@ -901,22 +1113,121 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                               },
                             ),
                     ),
+                    if (_activeBanner != null)
+                      Positioned(
+                        top: (widget.activeProfile.isDemo || _searchOpen)
+                            ? 8
+                            : MediaQuery.paddingOf(context).top + kToolbarHeight + 8,
+                        left: 12,
+                        right: 12,
+                        child: Material(
+                          elevation: 6,
+                          color: isDark ? const Color(0xFF232838) : Colors.white,
+                          borderRadius: BorderRadius.circular(16),
+                          child: InkWell(
+                            borderRadius: BorderRadius.circular(16),
+                            onTap: () {
+                              setState(() => _activeBanner = null);
+                              _scrollToBottom();
+                            },
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                              child: Row(
+                                children: [
+                                  YelingAvatar(
+                                    avatarBytes: widget.gateway.botAvatarBytes,
+                                    fallbackText: botName,
+                                    radius: 18,
+                                  ),
+                                  const SizedBox(width: 10),
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Row(
+                                          children: [
+                                            Flexible(
+                                              child: Text(
+                                                _activeBanner!.title,
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: const TextStyle(
+                                                  fontSize: 13.5,
+                                                  fontWeight: FontWeight.bold,
+                                                ),
+                                              ),
+                                            ),
+                                            if (_activeBanner!.isProactive) ...[
+                                              const SizedBox(width: 6),
+                                              Container(
+                                                padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                                                decoration: BoxDecoration(
+                                                  color: palette.accent.withValues(alpha: 0.16),
+                                                  borderRadius: BorderRadius.circular(6),
+                                                ),
+                                                child: Text(
+                                                  '主动推送',
+                                                  style: TextStyle(
+                                                    fontSize: 10,
+                                                    color: palette.accent,
+                                                    fontWeight: FontWeight.w600,
+                                                  ),
+                                                ),
+                                              ),
+                                            ],
+                                          ],
+                                        ),
+                                        const SizedBox(height: 2),
+                                        Text(
+                                          _activeBanner!.body,
+                                          maxLines: 2,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            fontSize: 12.5,
+                                            color: Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.78),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                  IconButton(
+                                    visualDensity: VisualDensity.compact,
+                                    onPressed: () => setState(() => _activeBanner = null),
+                                    icon: const Icon(Icons.close, size: 17),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
                     if (_showScrollToBottom)
                       Positioned(
                         right: 16,
                         bottom: 14,
-                        child: FloatingActionButton.small(
-                          heroTag: 'scroll_bottom',
-                          backgroundColor: palette.cardSurface,
-                          foregroundColor: palette.accent,
-                          onPressed: () => _scrollToBottom(),
-                          child: _unreadWhileScrolledUp > 0
-                              ? Text(
-                                  _unreadWhileScrolledUp > 99 ? '99+' : '$_unreadWhileScrolledUp',
-                                  style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
-                                )
-                              : const Icon(Icons.keyboard_arrow_down_rounded),
-                        ),
+                        child: _unreadWhileScrolledUp > 0
+                            ? FilledButton.tonalIcon(
+                                style: FilledButton.styleFrom(
+                                  backgroundColor: palette.cardSurface,
+                                  foregroundColor: palette.accent,
+                                  elevation: 3,
+                                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                                ),
+                                onPressed: () => _scrollToBottom(),
+                                icon: const Icon(Icons.keyboard_arrow_down_rounded, size: 18),
+                                label: Text(
+                                  '${_unreadWhileScrolledUp > 99 ? '99+' : _unreadWhileScrolledUp} 条新消息',
+                                  style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+                                ),
+                              )
+                            : FloatingActionButton.small(
+                                heroTag: 'scroll_bottom',
+                                backgroundColor: palette.cardSurface,
+                                foregroundColor: palette.accent,
+                                onPressed: () => _scrollToBottom(),
+                                child: const Icon(Icons.keyboard_arrow_down_rounded),
+                              ),
                       ),
                   ],
                 ),
@@ -1148,37 +1459,95 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
               Expanded(
                 child: TabBarView(
                   children: [
-                    GridView.builder(
-                      padding: const EdgeInsets.all(10),
-                      gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                        crossAxisCount: wide ? 10 : 6,
-                        mainAxisSpacing: 6,
-                        crossAxisSpacing: 6,
-                      ),
-                      itemCount: FaceCatalog.items.length,
-                      itemBuilder: (_, i) {
-                        final face = FaceCatalog.items[i];
-                        return InkWell(
-                          borderRadius: BorderRadius.circular(10),
-                          onTap: () {
-                            _inputCtrl.text = '${_inputCtrl.text}[表情:${face.name}]';
-                            _inputCtrl.selection = TextSelection.collapsed(
-                              offset: _inputCtrl.text.length,
-                            );
-                          },
-                          child: Column(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              Text(face.emoji, style: const TextStyle(fontSize: 22)),
-                              Text(
-                                face.name,
-                                style: const TextStyle(fontSize: 10),
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            ],
+                    Column(
+                      children: [
+                        if (FaceCatalog.recentFaces.isNotEmpty)
+                          SizedBox(
+                            height: 44,
+                            child: ListView(
+                              scrollDirection: Axis.horizontal,
+                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                              children: [
+                                Center(
+                                  child: Padding(
+                                    padding: const EdgeInsets.only(right: 6),
+                                    child: Text(
+                                      '最近',
+                                      style: TextStyle(
+                                        fontSize: 11,
+                                        color: Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.55),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                                for (final face in FaceCatalog.recentFaces)
+                                  Padding(
+                                    padding: const EdgeInsets.only(right: 6),
+                                    child: ActionChip(
+                                      visualDensity: VisualDensity.compact,
+                                      padding: EdgeInsets.zero,
+                                      label: Text('${face.emoji} ${face.name}', style: const TextStyle(fontSize: 11.5)),
+                                      onPressed: () {
+                                        _inputCtrl.text = '${_inputCtrl.text}[表情:${face.name}]';
+                                        _inputCtrl.selection = TextSelection.collapsed(
+                                          offset: _inputCtrl.text.length,
+                                        );
+                                      },
+                                    ),
+                                  ),
+                              ],
+                            ),
                           ),
-                        );
-                      },
+                        Expanded(
+                          child: GridView.builder(
+                            padding: const EdgeInsets.all(10),
+                            gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                              crossAxisCount: wide ? 10 : 6,
+                              mainAxisSpacing: 6,
+                              crossAxisSpacing: 6,
+                            ),
+                            itemCount: FaceCatalog.items.length,
+                            itemBuilder: (_, i) {
+                              final face = FaceCatalog.items[i];
+                              return InkWell(
+                                borderRadius: BorderRadius.circular(10),
+                                onTap: () {
+                                  FaceCatalog.recordRecent(face.id);
+                                  _inputCtrl.text = '${_inputCtrl.text}[表情:${face.name}]';
+                                  _inputCtrl.selection = TextSelection.collapsed(
+                                    offset: _inputCtrl.text.length,
+                                  );
+                                  setState(() {});
+                                },
+                                onLongPress: () async {
+                                  FaceCatalog.recordRecent(face.id);
+                                  final replyId = _replyTarget?.onebotMsgId;
+                                  setState(() {
+                                    _replyTarget = null;
+                                    _showFaceDrawer = false;
+                                  });
+                                  await widget.gateway.sendSegments(
+                                    [MessageSegment(type: 'face', faceId: face.id, faceName: face.name)],
+                                    replyToMsgId: replyId != null && replyId > 0 ? replyId : null,
+                                  );
+                                  WidgetsBinding.instance.addPostFrameCallback((_) => _scrollToBottom());
+                                },
+                                child: Column(
+                                  mainAxisAlignment: MainAxisAlignment.center,
+                                  children: [
+                                    Text(face.emoji, style: const TextStyle(fontSize: 22)),
+                                    Text(
+                                      face.name,
+                                      style: const TextStyle(fontSize: 10),
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  ],
+                                ),
+                              );
+                            },
+                          ),
+                        ),
+                      ],
                     ),
                     CustomStickerGrid(
                       client: widget.gateway,
@@ -1221,6 +1590,11 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         (icon: Icons.camera_alt_outlined, label: '拍一张', onTap: () => _pickAndSendImage(ImageSource.camera)),
       (icon: Icons.attach_file, label: '传文件', onTap: _pickAndSendFile),
       (icon: Icons.touch_app_outlined, label: '戳一戳', onTap: _triggerPoke),
+      (
+        icon: Icons.notifications_active_outlined,
+        label: '主动推送测试',
+        onTap: () => showProactivePushTestSheet(context, widget.gateway),
+      ),
       for (final qa in quickActions)
         (icon: qa.iconData, label: qa.label, onTap: () => _sendText(qa.command)),
       (icon: Icons.edit_note_outlined, label: '编辑指令', onTap: _openQuickActionsEditor),

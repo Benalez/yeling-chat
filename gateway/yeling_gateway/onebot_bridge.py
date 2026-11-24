@@ -54,7 +54,56 @@ FACE_NAME_FALLBACK = {
     "179": "doge",
     "285": "摸鱼",
     "319": "比心",
+    "106": "委屈",
+    "107": "快哭了",
+    "109": "亲亲",
+    "111": "可怜",
+    "178": "斜眼笑",
+    "277": "汪汪",
+    "324": "吃瓜",
 }
+
+_GENERIC_STICKER_STEM_RE = re.compile(
+    r"^(?:img|dsc|pxl|screenshot|image_picker|scaled|mmexport|wx_camera|qq图片|wechatimg|file|photo|image|sticker|media|tmp|temp|cache)[_\-\s0-9]*$",
+    re.IGNORECASE,
+)
+
+
+def extract_meaningful_sticker_name(seg: dict[str, Any]) -> str:
+    """Return a clean human-readable sticker name if present, ignoring random/camera filenames."""
+    raw_summary = str(seg.get("summary") or "").strip().strip("[]")
+    candidates = [
+        str(seg.get("sticker_name") or "").strip(),
+        raw_summary,
+    ]
+    if seg.get("is_sticker"):
+        candidates.append(str(seg.get("filename") or "").strip())
+
+    for raw in candidates:
+        if not raw:
+            continue
+        base = Path(raw).name
+        stem = re.sub(
+            r"\.(?:gif|webp|png|jpe?g|bmp|heic|avif)$", "", base, flags=re.IGNORECASE
+        ).strip()
+        if not stem or len(stem) > 32:
+            continue
+        if re.fullmatch(r"\d{5,}", stem):
+            continue
+        if re.fullmatch(r"[0-9a-f]{12,}", stem, re.IGNORECASE):
+            continue
+        if re.fullmatch(
+            r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}",
+            stem,
+            re.IGNORECASE,
+        ):
+            continue
+        if re.match(r"^\d{4}[-_]?\d{2}[-_]?\d{2}[_\-\sT]?\d{2}[-_:]?\d{2}", stem):
+            continue
+        if _GENERIC_STICKER_STEM_RE.match(stem):
+            continue
+        return stem
+    return ""
 
 
 def _decode_file_uri(value: str) -> Path | None:
@@ -354,13 +403,20 @@ class OneBotBridge:
             elif kind == "face":
                 face_id = str(seg.get("id", "")).strip()
                 name = str(seg.get("name", "")).strip() or FACE_NAME_FALLBACK.get(face_id, "")
-                if face_id.isdigit():
-                    ob_segments.append({"type": "face", "data": {"id": face_id}})
-                elif name:
+                if name:
                     tag = f"[表情:{name}]"
                     ob_segments.append({"type": "text", "data": {"text": tag}})
                     raw_parts.append(tag)
+                elif face_id.isdigit():
+                    ob_segments.append({"type": "face", "data": {"id": face_id}})
             elif kind in {"image", "record", "file", "video"}:
+                if kind == "image":
+                    sticker_name = extract_meaningful_sticker_name(seg)
+                    if sticker_name:
+                        tag = f"[表情:{sticker_name}]"
+                        ob_segments.append({"type": "text", "data": {"text": tag}})
+                        raw_parts.append(tag)
+                        continue
                 media_id = str(seg.get("media_id", "")).strip()
                 file_ref = str(seg.get("file", "")).strip()
                 if media_id:
@@ -673,10 +729,25 @@ class OneBotBridge:
             elif kind in {"image", "record", "file", "video"}:
                 media_id = str(seg.get("media_id", "")).strip()
                 stored_media = self.storage.get_media(media_id) if media_id else None
+                is_sticker = bool(seg.get("is_sticker"))
+                merged_seg: dict[str, Any] | None = None
                 if stored_media is not None:
-                    normalized_segments.append({"type": kind, **stored_media.to_meta_dict()})
+                    merged_seg = {"type": kind, **stored_media.to_meta_dict()}
                 elif seg.get("url"):
-                    normalized_segments.append({"type": kind, "url": str(seg["url"])})
+                    merged_seg = {"type": kind, "url": str(seg["url"])}
+                if merged_seg is not None:
+                    if is_sticker:
+                        merged_seg["is_sticker"] = True
+                    sticker_name = (
+                        extract_meaningful_sticker_name({**merged_seg, **seg})
+                        if kind == "image"
+                        else ""
+                    )
+                    if sticker_name:
+                        merged_seg["sticker_name"] = sticker_name
+                        merged_seg["summary"] = f"[{sticker_name}]"
+                        plain_parts.append(f"[表情:{sticker_name}]")
+                    normalized_segments.append(merged_seg)
 
         plain_text = "".join(plain_parts)
         stored, created = self.storage.save_message(

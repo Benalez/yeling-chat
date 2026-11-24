@@ -345,8 +345,24 @@ class GatewayStorage:
 
             clean_name = Path(filename).name if filename else ""
             suffix_lower = Path(clean_name).suffix.lower() if clean_name else ""
+            sniffed_mime = ""
+            sniffed_ext = ""
+            if data.startswith((b"GIF87a", b"GIF89a")):
+                sniffed_mime = "image/gif"
+                sniffed_ext = ".gif"
+            elif data.startswith(b"RIFF") and b"WEBP" in data[:16]:
+                sniffed_mime = "image/webp"
+                sniffed_ext = ".webp"
+            elif data.startswith(b"\x89PNG\r\n\x1a\n"):
+                sniffed_mime = "image/png"
+                sniffed_ext = ".png"
+            elif data.startswith(b"\xff\xd8\xff"):
+                sniffed_mime = "image/jpeg"
+                sniffed_ext = ".jpg"
+
             resolved_mime = (
-                mime_type
+                sniffed_mime
+                or mime_type
                 or _EXTRA_MIME_TYPES.get(suffix_lower)
                 or (mimetypes.guess_type(clean_name)[0] if clean_name else None)
                 or (
@@ -355,11 +371,13 @@ class GatewayStorage:
                     else "audio/mpeg" if kind == "record" else "application/octet-stream"
                 )
             )
-            ext = Path(clean_name).suffix
+            ext = sniffed_ext or Path(clean_name).suffix
             if not ext:
                 ext = mimetypes.guess_extension(resolved_mime) or ".bin"
             if not clean_name:
                 clean_name = f"{kind}_{digest[:12]}{ext}"
+            elif sniffed_ext and suffix_lower != sniffed_ext:
+                clean_name = f"{Path(clean_name).stem}{sniffed_ext}"
 
             media_id = uuid.uuid4().hex
             subdir = self.media_dir / kind
@@ -532,6 +550,27 @@ class GatewayStorage:
             if removed:
                 self._save_custom_sticker_entries(filtered)
             return self.list_custom_stickers(), removed
+
+    def rename_custom_sticker(
+        self, sticker_id: str, label: str
+    ) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
+        target = sticker_id.strip()
+        clean_label = str(label or "").strip()[:40]
+        if not target:
+            return self.list_custom_stickers(), None
+        with self._lock:
+            entries = self._load_custom_sticker_entries()
+            updated = False
+            for entry in entries:
+                if str(entry.get("media_id", "")).strip() == target:
+                    entry["label"] = clean_label
+                    updated = True
+            if not updated:
+                return self.list_custom_stickers(), None
+            self._save_custom_sticker_entries(entries)
+            items = self.list_custom_stickers()
+            found = next((item for item in items if item["media_id"] == target), None)
+            return items, found
 
     def get_json_kv(self, key: str, default: Any = None) -> Any:
         with self._lock:

@@ -7,7 +7,9 @@ export interface PendingPushItem {
 
 export function isPushConfigured(cfg: PushSettings): boolean {
   return Boolean(
-    cfg.bark_url.trim() || (cfg.ntfy_url.trim() && cfg.ntfy_topic.trim())
+    cfg.bark_url.trim() ||
+      (cfg.ntfy_url.trim() && cfg.ntfy_topic.trim()) ||
+      (cfg.webhook_url ?? "").trim()
   );
 }
 
@@ -20,6 +22,10 @@ export function formatNotificationBody(
   const text = plainText.trim();
   if (text) {
     return text.length > 120 ? `${text.slice(0, 120)}...` : text;
+  }
+  for (const seg of segments) {
+    const sName = String(seg.sticker_name ?? seg.summary ?? "").trim();
+    if (sName) return `[表情:${sName}]`;
   }
   const kinds = segments.map((s) => String(s.type ?? ""));
   if (kinds.includes("image")) return "[图片]";
@@ -77,27 +83,52 @@ export async function sendPushNotification(
     }
   }
 
+  // Use ntfy JSON publish API so UTF-8 Chinese titles & emojis render cleanly across Android/iOS/Desktop.
   const ntfyBase = cfg.ntfy_url.trim().replace(/\/+$/, "");
   const ntfyTopic = cfg.ntfy_topic.trim().replace(/^\/+|\/+$/g, "");
   if (ntfyBase && ntfyTopic) {
-    const target = `${ntfyBase}/${ntfyTopic}`;
-    const asciiTitle = title.replace(/[^\x20-\x7e]/g, "") || "AstrChat";
-    const headers: Record<string, string> = {
-      Title: asciiTitle,
-      Tags: "speech_balloon",
+    const jsonPayload: Record<string, unknown> = {
+      topic: ntfyTopic,
+      title: title || "AstrChat",
+      message: body,
+      tags: ["speech_balloon"],
     };
     if (cfg.app_url_scheme.trim()) {
-      headers.Click = cfg.app_url_scheme.trim();
+      jsonPayload.click = cfg.app_url_scheme.trim();
     }
     try {
-      const resp = await fetchFn(target, {
+      const resp = await fetchFn(ntfyBase, {
         method: "POST",
-        headers,
-        body,
+        headers: { "Content-Type": "application/json; charset=utf-8" },
+        body: JSON.stringify(jsonPayload),
       });
       results.ntfy = { ok: resp.ok, status: resp.status };
     } catch (err) {
       results.ntfy = { ok: false, error: String(err) };
+    }
+  }
+
+  // Universal Webhook (Gotify, ServerChan, PushPlus, Feishu/DingTalk bridges, custom Android relays)
+  const webhookUrl = (cfg.webhook_url ?? "").trim();
+  if (webhookUrl) {
+    const payload: Record<string, unknown> = {
+      title: title || "AstrChat",
+      body,
+      message: body,
+      text: `${title || "AstrChat"}: ${body}`,
+      desp: body,
+      app: "AstrChat",
+      url: cfg.app_url_scheme.trim() || "astrchat://open",
+    };
+    try {
+      const resp = await fetchFn(webhookUrl, {
+        method: "POST",
+        headers: { "Content-Type": "application/json; charset=utf-8" },
+        body: JSON.stringify(payload),
+      });
+      results.webhook = { ok: resp.ok, status: resp.status };
+    } catch (err) {
+      results.webhook = { ok: false, error: String(err) };
     }
   }
 

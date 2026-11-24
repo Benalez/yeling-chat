@@ -6,8 +6,10 @@ import '../models/push_settings.dart';
 import '../models/server_profile.dart';
 import '../models/theme_config.dart';
 import '../services/gateway_client.dart';
+import '../services/notification_service.dart';
 import '../theme/yeling_theme.dart';
 import '../widgets/custom_sticker_sheet.dart';
+import '../widgets/proactive_test_sheet.dart';
 import '../widgets/quick_actions_sheet.dart';
 import '../widgets/theme_customization_card.dart';
 import '../widgets/yeling_avatar.dart';
@@ -49,8 +51,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
   final _barkGroupCtrl = TextEditingController();
   final _ntfyUrlCtrl = TextEditingController();
   final _ntfyTopicCtrl = TextEditingController();
+  final _webhookUrlCtrl = TextEditingController();
   String _barkSound = 'minuet';
   bool _notifyPreview = true;
+  bool _localNotifyEnabled = true;
+  bool _localPermGranted = false;
   double _offlineGraceSec = 1.5;
 
   @override
@@ -59,7 +64,19 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _pairUri = widget.activeProfile.toPairingUri();
     _botNameCtrl = TextEditingController(text: widget.activeProfile.botName);
     _userNameCtrl = TextEditingController(text: widget.activeProfile.userName);
+    _localNotifyEnabled = NotificationService.instance.enabled;
+    _refreshLocalPerm();
     _loadRemoteSettings();
+  }
+
+  Future<void> _refreshLocalPerm() async {
+    await NotificationService.instance.init();
+    final ok = await NotificationService.instance.isPermissionGranted();
+    if (!mounted) return;
+    setState(() {
+      _localNotifyEnabled = NotificationService.instance.enabled;
+      _localPermGranted = ok;
+    });
   }
 
   @override
@@ -70,6 +87,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _barkGroupCtrl.dispose();
     _ntfyUrlCtrl.dispose();
     _ntfyTopicCtrl.dispose();
+    _webhookUrlCtrl.dispose();
     super.dispose();
   }
 
@@ -96,6 +114,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             : 'minuet';
         _ntfyUrlCtrl.text = pushCfg.ntfyUrl;
         _ntfyTopicCtrl.text = pushCfg.ntfyTopic;
+        _webhookUrlCtrl.text = pushCfg.webhookUrl;
         _notifyPreview = pushCfg.notifyPreview;
         _offlineGraceSec = pushCfg.offlineGraceSeconds;
       }
@@ -146,9 +165,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
         appUrlScheme: 'astrchat://open',
         ntfyUrl: _ntfyUrlCtrl.text.trim(),
         ntfyTopic: _ntfyTopicCtrl.text.trim(),
+        webhookUrl: _webhookUrlCtrl.text.trim(),
         offlineGraceSeconds: _offlineGraceSec,
         notifyPreview: _notifyPreview,
       );
+      await NotificationService.instance.setShowPreview(_notifyPreview);
       final ok = await widget.gateway.updatePushSettings(settings);
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -392,7 +413,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ),
               const SizedBox(height: 14),
 
-              // 2. Push Notifications (Bark / ntfy) editable right inside iOS App!
+              // 2. Cross-Platform Notifications & Offline Push (iOS / Android / Windows / macOS / Linux)
               Card(
                 child: Padding(
                   padding: const EdgeInsets.all(14),
@@ -401,8 +422,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     children: [
                       Row(
                         children: [
-                          const Text('iOS 锁屏推送 (Bark / ntfy)', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
-                          const Spacer(),
+                          const Expanded(
+                            child: Text(
+                              '全端消息通知与离线推送',
+                              style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                            ),
+                          ),
                           if (_loadingPush)
                             const SizedBox(
                               width: 14,
@@ -411,9 +436,82 @@ class _SettingsScreenState extends State<SettingsScreen> {
                             ),
                         ],
                       ),
-                      const SizedBox(height: 6),
+                      const SizedBox(height: 4),
                       Text(
-                        '每个用户填入自己的 Bark URL（如 https://api.day.app/你的Key），即可在 App 后台接收合并推送。',
+                        '当前设备：${NotificationService.instance.platformLabel} · 权限状态：${_localPermGranted ? "已授权" : "待授权/未检测"}',
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: Theme.of(context).colorScheme.primary,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      SwitchListTile(
+                        contentPadding: EdgeInsets.zero,
+                        title: const Text('开启本机系统通知（Android / iOS / Windows / macOS）', style: TextStyle(fontSize: 14)),
+                        subtitle: const Text('后台或收到主动消息时弹出原生系统通知横幅', style: TextStyle(fontSize: 12)),
+                        value: _localNotifyEnabled,
+                        onChanged: (v) async {
+                          await NotificationService.instance.setEnabled(v);
+                          if (v) {
+                            final ok = await NotificationService.instance.requestPermission();
+                            if (mounted) setState(() => _localPermGranted = ok);
+                          }
+                          if (mounted) setState(() => _localNotifyEnabled = v);
+                        },
+                      ),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: [
+                          OutlinedButton.icon(
+                            onPressed: () async {
+                              final messenger = ScaffoldMessenger.of(context);
+                              final granted = await NotificationService.instance.requestPermission();
+                              if (!mounted) return;
+                              setState(() => _localPermGranted = granted);
+                              messenger.showSnackBar(
+                                SnackBar(
+                                  content: Text(
+                                    granted ? '系统通知权限已就绪' : '未获得系统通知权限，请在系统设置中开启通知',
+                                  ),
+                                ),
+                              );
+                            },
+                            icon: const Icon(Icons.verified_user_outlined, size: 17),
+                            label: const Text('检查/申请权限'),
+                          ),
+                          OutlinedButton.icon(
+                            onPressed: () async {
+                              final messenger = ScaffoldMessenger.of(context);
+                              final ok = await NotificationService.instance.showNotification(
+                                title: active.botName,
+                                body: '本机系统通知测试成功（${NotificationService.instance.platformLabel}）✨',
+                                emitInAppBanner: true,
+                                ignoreEnabledToggle: true,
+                              );
+                              if (!mounted) return;
+                              messenger.showSnackBar(
+                                SnackBar(
+                                  content: Text(
+                                    ok ? '已发送本机系统通知，请留意通知栏/弹窗' : '通知发送受限，请先授予系统通知权限',
+                                  ),
+                                ),
+                              );
+                            },
+                            icon: const Icon(Icons.notifications_none_rounded, size: 17),
+                            label: const Text('测试本机通知'),
+                          ),
+                          FilledButton.tonalIcon(
+                            onPressed: () => showProactivePushTestSheet(context, widget.gateway),
+                            icon: const Icon(Icons.campaign_outlined, size: 17),
+                            label: const Text('主动消息推送测试'),
+                          ),
+                        ],
+                      ),
+                      const Divider(height: 22),
+                      Text(
+                        '远程离线推送（App 杀后台/锁屏时由云网关唤醒）：iOS 推荐 Bark，Android/跨端推荐 ntfy（完整支持中文标题）或通用 Webhook。',
                         style: TextStyle(
                           fontSize: 12.5,
                           color: Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.7),
@@ -473,7 +571,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                               controller: _ntfyUrlCtrl,
                               autocorrect: false,
                               decoration: const InputDecoration(
-                                labelText: 'ntfy 服务地址 (可选)',
+                                labelText: 'ntfy 服务地址 (Android/跨端)',
                                 hintText: 'https://ntfy.sh',
                                 isDense: true,
                                 border: OutlineInputBorder(),
@@ -494,9 +592,21 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           ),
                         ],
                       ),
+                      const SizedBox(height: 10),
+                      TextField(
+                        controller: _webhookUrlCtrl,
+                        autocorrect: false,
+                        keyboardType: TextInputType.url,
+                        decoration: const InputDecoration(
+                          labelText: '通用 Webhook 推送地址（可选，支持 Gotify / Server酱 / PushPlus）',
+                          hintText: 'https://push.example.com/message?token=xxx',
+                          isDense: true,
+                          border: OutlineInputBorder(),
+                        ),
+                      ),
                       SwitchListTile(
                         contentPadding: EdgeInsets.zero,
-                        title: const Text('锁屏显示消息内容预览', style: TextStyle(fontSize: 14)),
+                        title: const Text('通知栏与锁屏显示消息内容预览', style: TextStyle(fontSize: 14)),
                         value: _notifyPreview,
                         onChanged: (v) => setState(() => _notifyPreview = v),
                       ),
@@ -513,7 +623,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           OutlinedButton.icon(
                             onPressed: _testPush,
                             icon: const Icon(Icons.notifications_active_outlined, size: 18),
-                            label: const Text('测试推送'),
+                            label: const Text('测试远程推送'),
                           ),
                         ],
                       ),
@@ -577,7 +687,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           const Text('我的表情包管理', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
                           const SizedBox(height: 4),
                           Text(
-                            '已添加 $count 个自定义表情包（云端跨设备同步，聊天中长按图片也可一键收藏）',
+                            '已添加 $count 个自定义表情包（支持导入 GIF 动图，命名后 AI 将优先读取表情文字名称理解意图）',
                             style: TextStyle(
                               fontSize: 12.5,
                               color: Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.68),
@@ -589,8 +699,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                               Expanded(
                                 child: FilledButton.tonalIcon(
                                   onPressed: () => pickAndAddCustomStickers(context, widget.gateway),
-                                  icon: const Icon(Icons.add_photo_alternate_outlined),
-                                  label: const Text('导入新表情包'),
+                                  icon: const Icon(Icons.gif_box_outlined),
+                                  label: const Text('导入 GIF / 表情包'),
                                 ),
                               ),
                               const SizedBox(width: 10),

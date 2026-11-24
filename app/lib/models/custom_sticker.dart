@@ -1,5 +1,7 @@
 import 'dart:convert';
 
+import '../services/sticker_intent.dart';
+
 class CustomSticker {
   const CustomSticker({
     required this.id,
@@ -21,10 +23,29 @@ class CustomSticker {
   final String url;
   final int createdAt;
 
+  /// Human-readable semantic name used by AstrBot to understand user intent first.
+  String get semanticName =>
+      extractMeaningfulStickerName(label: label, filename: filename);
+
+  bool get hasMeaningfulName => semanticName.isNotEmpty;
+
+  bool get isGif =>
+      mimeType.toLowerCase().contains('gif') ||
+      filename.toLowerCase().endsWith('.gif') ||
+      localPath.toLowerCase().endsWith('.gif');
+
+  bool get isAnimated =>
+      isGif ||
+      mimeType.toLowerCase().contains('webp') ||
+      filename.toLowerCase().endsWith('.webp') ||
+      localPath.toLowerCase().endsWith('.webp');
+
   String get displayLabel {
     if (label.trim().isNotEmpty) return label.trim();
+    final inferred = semanticName;
+    if (inferred.isNotEmpty) return inferred;
     if (filename.trim().isNotEmpty) return filename.trim();
-    return '表情包';
+    return isGif ? 'GIF 表情' : '表情包';
   }
 
   CustomSticker copyWith({

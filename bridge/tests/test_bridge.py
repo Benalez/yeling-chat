@@ -19,7 +19,45 @@ from astrbot_bridge import (  # noqa: E402
     AstrBotCloudflareBridge,
     BridgeConfig,
     _guess_audio_ext,
+    extract_meaningful_sticker_name,
 )
+
+
+def test_extract_meaningful_sticker_name_filters_generic_names() -> None:
+    assert extract_meaningful_sticker_name({"sticker_name": "委屈哭哭"}) == "委屈哭哭"
+    assert extract_meaningful_sticker_name({"summary": "[抱抱]"}) == "抱抱"
+    assert extract_meaningful_sticker_name({"is_sticker": True, "filename": "摸摸头.gif"}) == "摸摸头"
+    assert extract_meaningful_sticker_name({"is_sticker": True, "filename": "IMG_20261125_012345.jpg"}) == ""
+    assert extract_meaningful_sticker_name({"is_sticker": True, "filename": "9f8e7d6c5b4a3210.gif"}) == ""
+
+
+@pytest.mark.asyncio
+async def test_app_segments_to_onebot_prefers_sticker_name_for_intent() -> None:
+    cfg = BridgeConfig(
+        cloud_base_url="http://127.0.0.1:8787",
+        cloud_token="tok-test",
+    )
+    bridge = AstrBotCloudflareBridge(cfg)
+    try:
+        segs, raw = await bridge._app_segments_to_onebot(
+            [
+                {
+                    "type": "image",
+                    "media_id": "m_gif_1",
+                    "filename": "委屈哭哭.gif",
+                    "is_sticker": True,
+                    "sticker_name": "委屈哭哭",
+                },
+                {"type": "face", "id": "179", "name": "doge"},
+            ]
+        )
+        assert segs == [
+            {"type": "text", "data": {"text": "[表情:委屈哭哭]"}},
+            {"type": "text", "data": {"text": "[表情:doge]"}},
+        ]
+        assert raw == "[表情:委屈哭哭][表情:doge]"
+    finally:
+        await bridge.stop()
 
 
 def _free_port() -> int:

@@ -548,3 +548,65 @@ def test_dynamic_profile_quick_actions_and_push_settings_api(tmp_path: Path) -> 
         assert push_get.status_code == 200
         assert push_get.json()["push"]["bark_sound"] == "calypso"
         assert push_get.json()["push"]["notify_preview"] is False
+
+
+def test_gif_sticker_rename_intent_priority_and_proactive_test(tmp_path: Path) -> None:
+    cfg = _build_cfg(tmp_path)
+    app = create_app(cfg)
+    headers = {"Authorization": "Bearer secret-test-token"}
+    gif_bytes = b"GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff!\xf9\x04\x01\x00\x00\x00\x00,\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02D\x01\x00;"
+
+    with TestClient(app) as client:
+        # Upload GIF sticker with stripped extension -> magic bytes still detect .gif / image/gif
+        up = client.post(
+            "/api/v1/stickers?label=初版",
+            headers=headers,
+            files={"file": ("picker_blob", gif_bytes, "application/octet-stream")},
+        )
+        assert up.status_code == 200
+        sticker = up.json()["sticker"]
+        assert sticker["mime_type"] == "image/gif"
+        assert sticker["filename"].endswith(".gif")
+
+        # Rename sticker via PATCH
+        ren = client.patch(
+            f"/api/v1/stickers/{sticker['id']}",
+            headers=headers,
+            json={"label": "摸摸头"},
+        )
+        assert ren.status_code == 200
+        assert ren.json()["sticker"]["label"] == "摸摸头"
+
+        # OneBot wire conversion prioritizes sticker text name for intent recognition
+        ob_segs, raw = app.state.bridge._to_onebot_wire_segments(
+            [
+                {
+                    "type": "image",
+                    "media_id": sticker["media_id"],
+                    "is_sticker": True,
+                    "sticker_name": "摸摸头",
+                }
+            ]
+        )
+        assert ob_segs == [{"type": "text", "data": {"text": "[表情:摸摸头]"}}]
+        assert raw == "[表情:摸摸头]"
+
+        # Webhook push settings + immediate proactive_test endpoint
+        wh_put = client.put(
+            "/api/v1/settings/push",
+            headers=headers,
+            json={"webhook_url": "https://push.example.com/hook"},
+        )
+        assert wh_put.status_code == 200
+        assert wh_put.json()["push_configured"] is True
+        assert wh_put.json()["push"]["webhook_url"] == "https://push.example.com/hook"
+
+        pro = client.post(
+            "/api/v1/messages/proactive_test",
+            headers=headers,
+            json={"text": "嗨，主动消息测试来啦", "delay_seconds": 0, "force_push": False},
+        )
+        assert pro.status_code == 200
+        pro_body = pro.json()
+        assert pro_body["ok"] is True
+        assert pro_body["message"]["plain_text"] == "嗨，主动消息测试来啦"

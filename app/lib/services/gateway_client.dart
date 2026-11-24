@@ -16,7 +16,9 @@ import '../models/push_settings.dart';
 import '../models/quick_action.dart';
 import '../models/server_profile.dart';
 import 'local_store.dart';
+import 'notification_service.dart';
 import 'pinned_http_client.dart';
+import 'sticker_intent.dart';
 
 class GatewayCheckResult {
   const GatewayCheckResult({
@@ -76,6 +78,8 @@ class GatewayClient extends ChangeNotifier {
   final Map<int, ChatMessage> _byOnebotId = {};
   final Set<int> _seenSeqIds = {};
   final List<CustomSticker> _customStickers = [];
+  final Map<String, List<String>> _messageReactions = {};
+  final List<Timer> _proactiveTimers = [];
   final StreamController<String> _pokeController = StreamController.broadcast();
 
   bool wsConnected = false;
@@ -98,6 +102,34 @@ class GatewayClient extends ChangeNotifier {
   Stream<String> get onPoke => _pokeController.stream;
 
   ChatMessage? findByOnebotId(int? id) => id == null ? null : _byOnebotId[id];
+
+  List<String> reactionsFor(ChatMessage msg) =>
+      List.unmodifiable(_messageReactions[msg.stableKey] ?? const []);
+
+  void toggleReaction(ChatMessage msg, String emoji) {
+    final key = msg.stableKey;
+    final list = List<String>.from(_messageReactions[key] ?? const []);
+    if (list.contains(emoji)) {
+      list.remove(emoji);
+    } else {
+      list.add(emoji);
+    }
+    if (list.isEmpty) {
+      _messageReactions.remove(key);
+    } else {
+      _messageReactions[key] = list;
+    }
+    notifyListeners();
+  }
+
+  void deleteLocalMessage(ChatMessage msg) {
+    _messages.removeWhere((m) => m.stableKey == msg.stableKey);
+    if (msg.onebotMsgId > 0) {
+      _byOnebotId.remove(msg.onebotMsgId);
+    }
+    _messageReactions.remove(msg.stableKey);
+    notifyListeners();
+  }
 
   static Future<GatewayCheckResult> probeProfile(ServerProfile prof) async {
     final host = Uri.tryParse(prof.httpBaseUrl)?.host;
@@ -372,7 +404,10 @@ class GatewayClient extends ChangeNotifier {
     }
 
     _sendPresenceFrame(false);
-    if (!_isMobile) return;
+    // On Desktop (Windows/macOS/Linux) keep WS alive for live Toast notifications.
+    // On Android without remote push configured, also keep WS open while OS permits so local Android notifications fire.
+    final shouldCloseInBg = !kIsWeb && (Platform.isIOS || (Platform.isAndroid && pushConfigured));
+    if (!shouldCloseInBg) return;
 
     _pausedInBackground = true;
     _pingTimer?.cancel();
@@ -514,12 +549,25 @@ class GatewayClient extends ChangeNotifier {
         _setTyping(active, ttlSeconds: ttl);
       } else if (type == 'message' && data is Map<String, dynamic>) {
         final msg = ChatMessage.fromGatewayJson(data);
+        final isProactive = frame['proactive'] == true;
         if (!msg.isUser) {
           _setTyping(false);
         }
         _insertLocalMessage(msg, persist: true);
-        if (!msg.isUser && msg.seqId > lastReadSeqId) {
-          markRead(msg.seqId);
+        if (!msg.isUser) {
+          if (_isForeground && msg.seqId > lastReadSeqId) {
+            markRead(msg.seqId);
+          }
+          if (!_isForeground || isProactive) {
+            unawaited(
+              NotificationService.instance.showNotification(
+                title: msg.senderName.isNotEmpty ? msg.senderName : (_profile?.botName ?? 'AstrChat'),
+                body: msg.quotePreview,
+                isProactive: isProactive,
+                emitInAppBanner: _isForeground && isProactive,
+              ),
+            );
+          }
         }
         notifyListeners();
       } else if (type == 'ack' && data is Map<String, dynamic>) {
@@ -541,6 +589,14 @@ class GatewayClient extends ChangeNotifier {
       } else if (type == 'poke' && data is Map<String, dynamic>) {
         final sender = (data['sender_name'] ?? _profile?.botName ?? 'AI 伙伴').toString();
         _pokeController.add('$sender 戳了戳你');
+        if (!_isForeground) {
+          unawaited(
+            NotificationService.instance.showNotification(
+              title: sender,
+              body: '$sender 戳了戳你',
+            ),
+          );
+        }
         _insertLocalMessage(
           ChatMessage(
             seqId: 0,
@@ -805,9 +861,31 @@ class GatewayClient extends ChangeNotifier {
   }
 
   String _buildDemoReplyText(ServerProfile prof, ChatMessage userMsg) {
+    // Prioritize explicit sticker / face semantic names before falling back to generic image handling!
+    for (final seg in userMsg.segments) {
+      if (seg.type == 'image') {
+        final sName = seg.effectiveStickerName;
+        if (sName.isNotEmpty) {
+          return _replyForStickerIntent(sName);
+        }
+      } else if (seg.type == 'face' && seg.faceName.trim().isNotEmpty) {
+        return _replyForStickerIntent(seg.faceName.trim());
+      }
+    }
+    final inlineFace = RegExp(r'\[表情:([^\]]+)\]').firstMatch(userMsg.plainText);
+    if (inlineFace != null) {
+      final faceName = (inlineFace.group(1) ?? '').trim();
+      if (faceName.isNotEmpty && userMsg.plainText.trim() == inlineFace.group(0)) {
+        return _replyForStickerIntent(faceName);
+      }
+    }
+
     final types = userMsg.segments.map((s) => s.type).toSet();
     if (types.contains('image')) {
-      return '收到你发的图片啦！点开图片可以全屏缩放预览，长按图片还能直接存为「自定义表情包」哦 ✨';
+      final hasGif = userMsg.segments.any((s) => s.type == 'image' && s.isGif);
+      return hasGif
+          ? '收到你发的 GIF 动图表情啦 ✨ 长按表情包给它起个名字后，AI 会优先读取文字名称来秒懂你的意图哦～'
+          : '收到你发的图片啦！点开图片可以全屏缩放预览，长按图片还能直接存为「自定义表情包」并命名哦 ✨';
     }
     if (types.contains('record')) {
       return '收到你的本地语音啦 🎙️ 点击气泡即可直接回放试听；连接真实网关后会自动发送给 AstrBot 进行语音识别与回复。';
@@ -861,31 +939,56 @@ class GatewayClient extends ChangeNotifier {
     return reply;
   }
 
+  String _replyForStickerIntent(String name) {
+    if (name.contains('抱') || name.contains('贴贴') || name.contains('亲')) {
+      return '接住你的「$name」啦 🤗 抱紧你～（已优先读取表情名称「$name」识别意图）';
+    }
+    if (name.contains('委屈') || name.contains('哭') || name.contains('难过') || name.contains('可怜')) {
+      return '怎么啦别难过～ 摸摸头给你顺顺毛 🫂（已优先读取表情名称「$name」识别意图）';
+    }
+    if (name.contains('晚安') || name.contains('困') || name.contains('睡')) {
+      return '晚安好梦 🌙 早点休息呀～（已优先读取表情名称「$name」识别意图）';
+    }
+    if (name.contains('赞') || name.contains('比心') || name.contains('爱') || name.contains('笑') || name.contains('开心')) {
+      return '收到你的「$name」啦，我也跟着开心起来了 ✨（已优先读取表情名称识别意图）';
+    }
+    if (name.contains('摸鱼') || name.contains('吃瓜') || name.contains('doge') || name.contains('斜眼')) {
+      return '哈哈「$name」太传神了！悄悄陪你一起摸鱼吃瓜 👀（已优先读取表情名称「$name」识别意图）';
+    }
+    return '收到你发的「$name」表情啦！已优先根据表情文字名称「$name」识别你的情绪意图 ✨';
+  }
+
   Future<MessageSegment?> uploadMediaFile(File file, {required String kind}) async {
     final prof = _profile;
     if (prof == null) return null;
     if (prof.isDemo) {
       if (!await file.exists()) return null;
       final mediaId = 'demo_${_uuid.v4().replaceAll('-', '').substring(0, 12)}';
+      final rawBytes = await file.readAsBytes();
+      final sniffed = kind == 'image' ? sniffImageFormat(rawBytes) : null;
       final rawExt = p.extension(file.path).toLowerCase();
-      final ext = rawExt.isNotEmpty
-          ? rawExt
-          : (kind == 'record'
-              ? '.m4a'
-              : kind == 'image'
-                  ? '.jpg'
-                  : '.bin');
+      final ext = sniffed?.ext ??
+          (rawExt.isNotEmpty
+              ? rawExt
+              : (kind == 'record'
+                  ? '.m4a'
+                  : kind == 'image'
+                      ? '.jpg'
+                      : '.bin'));
       final cacheFile = await store.mediaCacheFile(prof.id, mediaId, ext);
-      await file.copy(cacheFile.path);
-      final size = await cacheFile.length();
+      await cacheFile.writeAsBytes(rawBytes, flush: true);
       final basename = p.basename(file.path).trim();
-      final filename = basename.isNotEmpty ? basename : '$mediaId$ext';
+      var filename = basename.isNotEmpty ? basename : '$mediaId$ext';
+      if (sniffed != null && !filename.toLowerCase().endsWith(sniffed.ext)) {
+        filename = '${p.basenameWithoutExtension(filename)}${sniffed.ext}';
+      }
       return MessageSegment(
         type: kind,
         mediaId: mediaId,
         url: 'demo://media/$mediaId',
         filename: filename,
-        sizeBytes: size,
+        mimeType: sniffed?.mime ?? '',
+        sizeBytes: rawBytes.length,
       );
     }
     _ensureHttpClient();
@@ -1163,7 +1266,13 @@ class GatewayClient extends ChangeNotifier {
     final prof = _profile;
     if (prof == null) return {'ok': false, 'detail': '未选择配置'};
     if (prof.isDemo) {
-      return {'ok': true, 'demo': true, 'detail': '本地体验模式模拟推送成功'};
+      final shown = await NotificationService.instance.showNotification(
+        title: prof.botName,
+        body: '测试通知：${prof.botName} 本机通知通道已就绪 ✨',
+        emitInAppBanner: true,
+        ignoreEnabledToggle: true,
+      );
+      return {'ok': true, 'demo': true, 'local_shown': shown, 'detail': '本地体验模式通知已触发'};
     }
     _ensureHttpClient();
     final res = await _httpClient!.post(
@@ -1171,6 +1280,93 @@ class GatewayClient extends ChangeNotifier {
       headers: _authHeaders,
     );
     return jsonDecode(res.body) as Map<String, dynamic>;
+  }
+
+  /// Triggers an end-to-end proactive companion message test (immediate or delayed N seconds)
+  /// so the user can test background/lock-screen OS notifications and Bark/ntfy/Webhook push.
+  Future<Map<String, dynamic>> triggerProactiveTest({
+    String? text,
+    int delaySeconds = 0,
+    bool forcePush = true,
+  }) async {
+    final prof = _profile;
+    if (prof == null) return {'ok': false, 'detail': '未选择配置'};
+    final cleanDelay = delaySeconds.clamp(0, 30);
+    final resolvedText = (text != null && text.trim().isNotEmpty)
+        ? text.trim()
+        : '嗨，${prof.botName} 刚刚突然想到你了～ 这是一条主动消息推送测试 ✨';
+
+    if (prof.isDemo) {
+      final targetId = prof.id;
+      Future<void> deliverDemoProactive() async {
+        if (_disposed || _profile?.id != targetId || _profile?.isDemo != true) return;
+        final active = _profile!;
+        final seqId = ++_demoSeqCounter;
+        final obId = 100000 + seqId;
+        final msg = ChatMessage(
+          seqId: seqId,
+          onebotMsgId: obId,
+          direction: 'bot',
+          senderUin: active.botUin,
+          receiverUin: active.userUin,
+          senderName: active.botName,
+          segments: [MessageSegment(type: 'text', text: resolvedText)],
+          plainText: resolvedText,
+          createdAt: DateTime.now().millisecondsSinceEpoch ~/ 1000,
+        );
+        _insertLocalMessage(msg, persist: true);
+        if (_isForeground) {
+          lastReadSeqId = latestSeqId;
+        }
+        notifyListeners();
+        await NotificationService.instance.showNotification(
+          title: '${active.botName} · 主动消息',
+          body: resolvedText,
+          isProactive: true,
+          emitInAppBanner: _isForeground,
+          ignoreEnabledToggle: true,
+        );
+      }
+
+      if (cleanDelay > 0) {
+        final timer = Timer(Duration(seconds: cleanDelay), () {
+          unawaited(deliverDemoProactive());
+        });
+        _proactiveTimers.add(timer);
+        return {
+          'ok': true,
+          'demo': true,
+          'scheduled': true,
+          'delay_seconds': cleanDelay,
+        };
+      }
+
+      await deliverDemoProactive();
+      return {
+        'ok': true,
+        'demo': true,
+        'scheduled': false,
+      };
+    }
+
+    _ensureHttpClient();
+    try {
+      final res = await _httpClient!.post(
+        Uri.parse('${prof.httpBaseUrl}/api/v1/messages/proactive_test'),
+        headers: {..._authHeaders, 'Content-Type': 'application/json'},
+        body: jsonEncode({
+          'text': resolvedText,
+          'delay_seconds': cleanDelay,
+          'force_push': forcePush,
+        }),
+      );
+      if (res.statusCode != 200) {
+        return {'ok': false, 'detail': 'HTTP ${res.statusCode}'};
+      }
+      return jsonDecode(res.body) as Map<String, dynamic>;
+    } catch (e) {
+      return {'ok': false, 'detail': '$e'};
+    }
   }
 
   void _applyRemoteProfileMeta(Map<String, dynamic> data) {
@@ -1389,27 +1585,46 @@ class GatewayClient extends ChangeNotifier {
   Future<CustomSticker?> addCustomStickerFromFile(
     File sourceFile, {
     String label = '',
+    String originalFilename = '',
   }) async {
     if (!await sourceFile.exists()) return null;
-    final rawExt = p.extension(sourceFile.path).toLowerCase();
-    final ext = rawExt.isNotEmpty ? rawExt : '.png';
+    final rawBytes = await sourceFile.readAsBytes();
+    if (rawBytes.isEmpty) return null;
+
+    final sniffed = sniffImageFormat(rawBytes);
+    final sourceBase = originalFilename.trim().isNotEmpty
+        ? p.basename(originalFilename.trim())
+        : p.basename(sourceFile.path).trim();
+    final rawExt = p.extension(sourceBase).toLowerCase();
+    final ext = sniffed?.ext ?? (rawExt.isNotEmpty ? rawExt : '.png');
+    final resolvedMime = sniffed?.mime ??
+        (ext == '.gif'
+            ? 'image/gif'
+            : ext == '.webp'
+                ? 'image/webp'
+                : ext == '.jpg' || ext == '.jpeg'
+                    ? 'image/jpeg'
+                    : 'image/png');
+
     final localId = _uuid.v4().replaceAll('-', '');
     final permFile = await store.customStickerFile(localId, ext);
-    await sourceFile.copy(permFile.path);
+    await permFile.writeAsBytes(rawBytes, flush: true);
 
     final resolvedLabel = label.trim().isNotEmpty
         ? label.trim()
-        : p.basenameWithoutExtension(sourceFile.path).trim();
+        : extractMeaningfulStickerName(filename: sourceBase);
     final nowSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
-    final filename = p.basename(sourceFile.path).trim().isNotEmpty
-        ? p.basename(sourceFile.path).trim()
-        : 'sticker$ext';
+    var filename = sourceBase.isNotEmpty ? sourceBase : 'sticker$ext';
+    if (!filename.toLowerCase().endsWith(ext)) {
+      filename = '${p.basenameWithoutExtension(filename)}$ext';
+    }
 
     var sticker = CustomSticker(
       id: localId,
       label: resolvedLabel,
       localPath: permFile.path,
       filename: filename,
+      mimeType: resolvedMime,
       createdAt: nowSec,
     );
 
@@ -1449,6 +1664,32 @@ class GatewayClient extends ChangeNotifier {
     return sticker;
   }
 
+  Future<bool> renameCustomSticker(CustomSticker sticker, String nextLabel) async {
+    final clean = nextLabel.trim();
+    final idx = _customStickers.indexWhere(
+      (s) => s.id == sticker.id || (sticker.mediaId.isNotEmpty && s.mediaId == sticker.mediaId),
+    );
+    if (idx != -1) {
+      _customStickers[idx] = _customStickers[idx].copyWith(label: clean);
+      await store.saveCustomStickers(_customStickers);
+      notifyListeners();
+    }
+
+    final prof = _profile;
+    final targetId = sticker.mediaId.isNotEmpty ? sticker.mediaId : sticker.id;
+    if (prof != null && !prof.isDemo && targetId.isNotEmpty && !targetId.startsWith('demo_')) {
+      _ensureHttpClient();
+      try {
+        await _httpClient!.patch(
+          Uri.parse('${prof.httpBaseUrl}/api/v1/stickers/$targetId'),
+          headers: {..._authHeaders, 'Content-Type': 'application/json'},
+          body: jsonEncode({'label': clean}),
+        );
+      } catch (_) {}
+    }
+    return true;
+  }
+
   Future<CustomSticker?> addCustomStickerFromSegment(
     MessageSegment seg, {
     String label = '',
@@ -1457,8 +1698,12 @@ class GatewayClient extends ChangeNotifier {
     if (cached == null) return null;
     final fallbackLabel = label.trim().isNotEmpty
         ? label.trim()
-        : p.basenameWithoutExtension(seg.filename);
-    return addCustomStickerFromFile(cached, label: fallbackLabel);
+        : seg.effectiveStickerName;
+    return addCustomStickerFromFile(
+      cached,
+      label: fallbackLabel,
+      originalFilename: seg.filename,
+    );
   }
 
   Future<bool> removeCustomSticker(CustomSticker sticker) async {
@@ -1512,6 +1757,7 @@ class GatewayClient extends ChangeNotifier {
     CustomSticker sticker, {
     int? replyToMsgId,
   }) async {
+    final semanticName = sticker.semanticName;
     if (sticker.mediaId.isNotEmpty && (!sticker.mediaId.startsWith('demo_') || isDemoMode)) {
       await sendSegments(
         [
@@ -1521,6 +1767,8 @@ class GatewayClient extends ChangeNotifier {
             url: sticker.url.isNotEmpty ? sticker.url : '/api/v1/media/${sticker.mediaId}',
             filename: sticker.filename,
             mimeType: sticker.mimeType,
+            isSticker: true,
+            stickerName: semanticName,
           ),
         ],
         replyToMsgId: replyToMsgId,
@@ -1544,13 +1792,31 @@ class GatewayClient extends ChangeNotifier {
       await store.saveCustomStickers(_customStickers);
       notifyListeners();
     }
-    await sendSegments([uploaded], replyToMsgId: replyToMsgId);
+    await sendSegments(
+      [
+        MessageSegment(
+          type: 'image',
+          mediaId: uploaded.mediaId,
+          url: uploaded.url,
+          filename: uploaded.filename,
+          mimeType: uploaded.mimeType,
+          sizeBytes: uploaded.sizeBytes,
+          isSticker: true,
+          stickerName: semanticName,
+        ),
+      ],
+      replyToMsgId: replyToMsgId,
+    );
     return true;
   }
 
   @override
   void dispose() {
     _disposed = true;
+    for (final t in _proactiveTimers) {
+      t.cancel();
+    }
+    _proactiveTimers.clear();
     disconnect();
     _pokeController.close();
     super.dispose();

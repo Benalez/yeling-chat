@@ -56,6 +56,7 @@ class PushConfig:
     app_url_scheme: str = "yelingchat://open"
     ntfy_url: str = ""
     ntfy_topic: str = ""
+    webhook_url: str = ""
     offline_grace_seconds: float = 1.5
     notify_preview: bool = True
 
@@ -123,6 +124,7 @@ class GatewayConfig:
                 app_url_scheme=str(p_raw.get("app_url_scheme", "yelingchat://open")),
                 ntfy_url=str(p_raw.get("ntfy_url", "")),
                 ntfy_topic=str(p_raw.get("ntfy_topic", "")),
+                webhook_url=str(p_raw.get("webhook_url", "")),
                 offline_grace_seconds=float(p_raw.get("offline_grace_seconds", 1.5)),
                 notify_preview=bool(p_raw.get("notify_preview", True)),
             ),

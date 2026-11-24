@@ -1,0 +1,21 @@
+name: astrchat_notifier
+description: Zero-dependency native Android & iOS local notification plugin for AstrChat.
+version: 0.1.0
+publish_to: "none"
+
+environment:
+  sdk: ">=3.4.0 <4.0.0"
+  flutter: ">=3.19.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+
+flutter:
+  plugin:
+    platforms:
+      android:
+        package: com.astrchat.notifier
+        pluginClass: AstrchatNotifierPlugin
+      ios:
+        pluginClass: AstrchatNotifierPlugin

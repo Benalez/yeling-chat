@@ -1,5 +1,7 @@
 import 'dart:convert';
 
+import '../services/sticker_intent.dart';
+
 enum MessageSendStatus { sent, sending, failed }
 
 class MessageSegment {
@@ -14,6 +16,8 @@ class MessageSegment {
     this.faceId = '',
     this.faceName = '',
     this.replyId,
+    this.isSticker = false,
+    this.stickerName = '',
   });
 
   final String type;
@@ -26,10 +30,22 @@ class MessageSegment {
   final String faceId;
   final String faceName;
   final int? replyId;
+  final bool isSticker;
+  final String stickerName;
+
+  bool get isGif =>
+      mimeType.toLowerCase().contains('gif') || filename.toLowerCase().endsWith('.gif');
+
+  String get effectiveStickerName => extractMeaningfulStickerName(
+        label: stickerName,
+        filename: isSticker ? filename : '',
+      );
 
   factory MessageSegment.fromJson(Map<String, dynamic> json) {
     final rawType = (json['type'] ?? 'text').toString().toLowerCase();
     final rawReply = json['id'] ?? json['message_id'];
+    final rawStickerName = (json['sticker_name'] ?? json['summary'] ?? '').toString().trim();
+    final cleanedStickerName = rawStickerName.replaceAll(RegExp(r'^\[+|\]+$'), '').trim();
     return MessageSegment(
       type: rawType,
       text: (json['text'] ?? '').toString(),
@@ -41,6 +57,8 @@ class MessageSegment {
       faceId: (json['id'] ?? '').toString(),
       faceName: (json['name'] ?? '').toString(),
       replyId: rawReply is num ? rawReply.toInt() : int.tryParse('${rawReply ?? ''}'),
+      isSticker: json['is_sticker'] == true || cleanedStickerName.isNotEmpty,
+      stickerName: cleanedStickerName,
     );
   }
 
@@ -63,6 +81,9 @@ class MessageSegment {
           if (filename.isNotEmpty) 'filename': filename,
           if (mimeType.isNotEmpty) 'mime_type': mimeType,
           if (sizeBytes > 0) 'size_bytes': sizeBytes,
+          if (isSticker) 'is_sticker': true,
+          if (stickerName.trim().isNotEmpty) 'sticker_name': stickerName.trim(),
+          if (stickerName.trim().isNotEmpty) 'summary': '[${stickerName.trim()}]',
         };
       default:
         return {'type': type, if (text.isNotEmpty) 'text': text};
@@ -102,10 +123,17 @@ class ChatMessage {
   bool get isUser => direction == 'user';
   bool get isSystem => direction == 'system';
 
+  String get stableKey =>
+      onebotMsgId > 0 ? 'ob_$onebotMsgId' : (clientMsgId ?? 'ts_${createdAt}_${seqId}_$direction');
+
   String get quotePreview {
     if (plainText.trim().isNotEmpty) return plainText.trim();
     for (final seg in segments) {
-      if (seg.type == 'image') return '[图片]';
+      if (seg.type == 'image') {
+        final sName = seg.effectiveStickerName;
+        if (sName.isNotEmpty) return '[表情: $sName]';
+        return seg.isGif ? '[GIF 表情]' : '[图片]';
+      }
       if (seg.type == 'record') return '[语音]';
       if (seg.type == 'file') return '[文件: ${seg.filename}]';
       if (seg.type == 'video') return '[视频]';
