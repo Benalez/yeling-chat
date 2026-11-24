@@ -123,7 +123,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
       await widget.onUpsertProfile(updated);
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(remote != null ? '已保存并同步到云端网关' : '已在本地保存（网关暂未连通）')),
+        SnackBar(
+          content: Text(
+            widget.activeProfile.isDemo
+                ? '已在本地体验模式保存昵称'
+                : (remote != null ? '已保存并同步到云端网关' : '已在本地保存（网关暂未连通）'),
+          ),
+        ),
       );
     } finally {
       if (mounted) setState(() => _savingIdentity = false);
@@ -146,7 +152,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
       final ok = await widget.gateway.updatePushSettings(settings);
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(ok ? '推送配置已同步到网关' : '保存失败，请检查网关版本或网络连接')),
+        SnackBar(
+          content: Text(
+            widget.activeProfile.isDemo
+                ? '已在本地体验模式暂存推送参数'
+                : (ok ? '推送配置已同步到网关' : '保存失败，请检查网关版本或网络连接'),
+          ),
+        ),
       );
     } finally {
       if (mounted) setState(() => _savingPush = false);
@@ -157,8 +169,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final res = await widget.gateway.testPush();
     if (!mounted) return;
     final ok = res['ok'] == true;
+    final isDemo = res['demo'] == true;
     ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(ok ? '已触发测试通知，请留意锁屏弹窗' : '未配置推送：${res['detail'] ?? ''}')),
+      SnackBar(
+        content: Text(
+          isDemo
+              ? '本地体验模式：已模拟触发推送通知（绑定真实网关后会发往手机锁屏）'
+              : (ok ? '已触发测试通知，请留意锁屏弹窗' : '未配置推送：${res['detail'] ?? ''}'),
+        ),
+      ),
     );
   }
 
@@ -188,6 +207,85 @@ class _SettingsScreenState extends State<SettingsScreen> {
           child: ListView(
             padding: const EdgeInsets.all(16),
             children: [
+              if (active.isDemo) ...[
+                Card(
+                  color: Theme.of(context).colorScheme.primaryContainer.withValues(alpha: 0.45),
+                  child: Padding(
+                    padding: const EdgeInsets.all(14),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Icon(Icons.science_outlined, color: Theme.of(context).colorScheme.primary),
+                            const SizedBox(width: 8),
+                            const Text(
+                              '当前处于本地体验模式',
+                              style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 6),
+                        Text(
+                          '所有主题、头像、快捷指令与聊天记录均可自由体验并保存在本机，不会联网发送数据。',
+                          style: TextStyle(
+                            fontSize: 13,
+                            color: Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.78),
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: [
+                            FilledButton.icon(
+                              onPressed: () {
+                                final nav = Navigator.of(context);
+                                nav.push(
+                                  MaterialPageRoute(
+                                    builder: (_) => PairingScreen(
+                                      onSave: (p) async {
+                                        await widget.onUpsertProfile(p);
+                                        if (nav.mounted) {
+                                          nav.popUntil((route) => route.isFirst);
+                                        }
+                                      },
+                                    ),
+                                  ),
+                                );
+                              },
+                              icon: const Icon(Icons.link, size: 18),
+                              label: const Text('连接真实网关'),
+                            ),
+                            OutlinedButton.icon(
+                              onPressed: () async {
+                                final messenger = ScaffoldMessenger.of(context);
+                                await widget.gateway.resetDemoConversation();
+                                if (!mounted) return;
+                                messenger.showSnackBar(
+                                  const SnackBar(content: Text('已重置本地演示对话')),
+                                );
+                              },
+                              icon: const Icon(Icons.refresh, size: 18),
+                              label: const Text('重置演示对话'),
+                            ),
+                            TextButton.icon(
+                              onPressed: () async {
+                                final nav = Navigator.of(context);
+                                await widget.onDeleteProfile(active.id);
+                                if (nav.mounted) nav.pop();
+                              },
+                              icon: const Icon(Icons.logout, size: 18),
+                              label: const Text('退出体验模式'),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 14),
+              ],
               // 1. Partner & User Identity + Avatars
               ListenableBuilder(
                 listenable: widget.gateway,
@@ -279,7 +377,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
                             child: FilledButton.tonalIcon(
                               onPressed: _savingIdentity ? null : _saveIdentity,
                               icon: const Icon(Icons.sync),
-                              label: Text(_savingIdentity ? '正在同步…' : '保存昵称并同步到网关'),
+                              label: Text(
+                                _savingIdentity
+                                    ? '正在保存…'
+                                    : (active.isDemo ? '保存本地昵称' : '保存昵称并同步到网关'),
+                              ),
                             ),
                           ),
                         ],
@@ -620,9 +722,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           ),
                           title: Text('${prof.name} (${prof.botName})'),
                           subtitle: Text(
-                            prof.cleanRoomId == 'default'
-                                ? prof.httpBaseUrl
-                                : '${prof.httpBaseUrl} · room=${prof.cleanRoomId}',
+                            prof.isDemo
+                                ? '本地离线体验模式 · 无需网关'
+                                : (prof.cleanRoomId == 'default'
+                                    ? prof.httpBaseUrl
+                                    : '${prof.httpBaseUrl} · room=${prof.cleanRoomId}'),
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                           ),
@@ -630,27 +734,33 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           trailing: Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
-                              IconButton(
-                                icon: const Icon(Icons.edit_outlined, size: 20),
-                                onPressed: () {
-                                  final nav = Navigator.of(context);
-                                  nav.push(
-                                    MaterialPageRoute(
-                                      builder: (_) => PairingScreen(
-                                        initialProfile: prof,
-                                        onSave: (p) async {
-                                          await widget.onUpsertProfile(p);
-                                          if (nav.mounted) nav.pop();
-                                        },
+                              if (!prof.isDemo)
+                                IconButton(
+                                  icon: const Icon(Icons.edit_outlined, size: 20),
+                                  onPressed: () {
+                                    final nav = Navigator.of(context);
+                                    nav.push(
+                                      MaterialPageRoute(
+                                        builder: (_) => PairingScreen(
+                                          initialProfile: prof,
+                                          onSave: (p) async {
+                                            await widget.onUpsertProfile(p);
+                                            if (nav.mounted) nav.pop();
+                                          },
+                                        ),
                                       ),
-                                    ),
-                                  );
-                                },
-                              ),
-                              if (widget.profiles.length > 1)
+                                    );
+                                  },
+                                ),
+                              if (widget.profiles.length > 1 || prof.isDemo)
                                 IconButton(
                                   icon: const Icon(Icons.delete_outline, size: 20),
-                                  onPressed: () => widget.onDeleteProfile(prof.id),
+                                  onPressed: () async {
+                                    final nav = Navigator.of(context);
+                                    final deletingOnly = widget.profiles.length <= 1;
+                                    await widget.onDeleteProfile(prof.id);
+                                    if (deletingOnly && nav.mounted) nav.pop();
+                                  },
                                 ),
                             ],
                           ),
@@ -661,51 +771,53 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ),
               const SizedBox(height: 14),
 
-              // 7. Pairing QR Share
-              Card(
-                child: Padding(
-                  padding: const EdgeInsets.all(14),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.center,
-                    children: [
-                      const Align(
-                        alignment: Alignment.centerLeft,
-                        child: Text('跨设备配对二维码 / 配对串', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
-                      ),
-                      const SizedBox(height: 12),
-                      Container(
-                        padding: const EdgeInsets.all(10),
-                        decoration: BoxDecoration(
-                          color: Colors.white,
-                          borderRadius: BorderRadius.circular(12),
+              // 7. Pairing QR Share (real gateway only)
+              if (!active.isDemo) ...[
+                Card(
+                  child: Padding(
+                    padding: const EdgeInsets.all(14),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.center,
+                      children: [
+                        const Align(
+                          alignment: Alignment.centerLeft,
+                          child: Text('跨设备配对二维码 / 配对串', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
                         ),
-                        child: QrImageView(
-                          data: _pairUri,
-                          version: QrVersions.auto,
-                          size: 184,
+                        const SizedBox(height: 12),
+                        Container(
+                          padding: const EdgeInsets.all(10),
+                          decoration: BoxDecoration(
+                            color: Colors.white,
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: QrImageView(
+                            data: _pairUri,
+                            version: QrVersions.auto,
+                            size: 184,
+                          ),
                         ),
-                      ),
-                      const SizedBox(height: 12),
-                      SizedBox(
-                        width: double.infinity,
-                        child: OutlinedButton.icon(
-                          onPressed: () async {
-                            final messenger = ScaffoldMessenger.of(context);
-                            await Clipboard.setData(ClipboardData(text: _pairUri));
-                            if (!mounted) return;
-                            messenger.showSnackBar(
-                              const SnackBar(content: Text('已复制配对串，请妥善保管（内含网关密钥）')),
-                            );
-                          },
-                          icon: const Icon(Icons.copy),
-                          label: const Text('复制一键配对串 (astrchat://pair)'),
+                        const SizedBox(height: 12),
+                        SizedBox(
+                          width: double.infinity,
+                          child: OutlinedButton.icon(
+                            onPressed: () async {
+                              final messenger = ScaffoldMessenger.of(context);
+                              await Clipboard.setData(ClipboardData(text: _pairUri));
+                              if (!mounted) return;
+                              messenger.showSnackBar(
+                                const SnackBar(content: Text('已复制配对串，请妥善保管（内含网关密钥）')),
+                              );
+                            },
+                            icon: const Icon(Icons.copy),
+                            label: const Text('复制一键配对串 (astrchat://pair)'),
+                          ),
                         ),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
                 ),
-              ),
-              const SizedBox(height: 14),
+                const SizedBox(height: 14),
+              ],
 
               // 8. Apple Watch Health Webhook & Local Cache
               Card(
@@ -740,14 +852,22 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         children: [
                           Expanded(
                             child: OutlinedButton.icon(
-                              onPressed: () async {
-                                final messenger = ScaffoldMessenger.of(context);
-                                await Clipboard.setData(ClipboardData(text: active.healthWebhookUrl));
-                                if (!mounted) return;
-                                messenger.showSnackBar(
-                                  const SnackBar(content: Text('已复制个人健康 Webhook URL（含 Token）')),
-                                );
-                              },
+                              onPressed: active.isDemo
+                                  ? () {
+                                      ScaffoldMessenger.of(context).showSnackBar(
+                                        const SnackBar(
+                                          content: Text('请先绑定真实网关后再复制个人健康 Webhook'),
+                                        ),
+                                      );
+                                    }
+                                  : () async {
+                                      final messenger = ScaffoldMessenger.of(context);
+                                      await Clipboard.setData(ClipboardData(text: active.healthWebhookUrl));
+                                      if (!mounted) return;
+                                      messenger.showSnackBar(
+                                        const SnackBar(content: Text('已复制个人健康 Webhook URL（含 Token）')),
+                                      );
+                                    },
                               icon: const Icon(Icons.monitor_heart_outlined, size: 18),
                               label: const Text('复制健康 Webhook'),
                             ),

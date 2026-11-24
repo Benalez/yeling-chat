@@ -47,6 +47,19 @@ void main() {
     expect(parsedLegacy, isNotNull);
     expect(parsedLegacy!.httpBaseUrl, 'https://chat.example.com');
     expect(parsedLegacy.accessToken, 'tok_abc_123');
+    expect(parsedLegacy.isDemo, isFalse);
+  });
+
+  test('ServerProfile.demo creates offline preview profile and round-trips JSON', () {
+    final demo = ServerProfile.demo();
+    expect(demo.isDemo, isTrue);
+    expect(demo.id, 'demo_local_preview');
+    expect(demo.httpBaseUrl, 'demo://local');
+
+    final restored = ServerProfile.fromJson(demo.toJson());
+    expect(restored.isDemo, isTrue);
+    expect(restored.botName, demo.botName);
+    expect(restored.userName, demo.userName);
   });
 
   test('QuickAction and PushSettings serialize cleanly', () {

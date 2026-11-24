@@ -488,7 +488,9 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                       ),
                       title: Text(prof.botName, style: const TextStyle(fontWeight: FontWeight.w600)),
                       subtitle: Text(
-                        '${prof.name} · ${prof.httpBaseUrl}',
+                        prof.isDemo
+                            ? '本地离线体验模式 · 无需网关'
+                            : '${prof.name} · ${prof.httpBaseUrl}',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                       ),
@@ -590,6 +592,26 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       return Text(
         '正在输入中…',
         style: TextStyle(fontSize: 12, color: palette.accent, fontWeight: FontWeight.w500),
+      );
+    }
+    if (widget.activeProfile.isDemo) {
+      return Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            width: 7,
+            height: 7,
+            margin: const EdgeInsets.only(right: 5),
+            decoration: BoxDecoration(color: palette.accent, shape: BoxShape.circle),
+          ),
+          Text(
+            '本地演示模式 · 无需网关',
+            style: TextStyle(
+              fontSize: 11.5,
+              color: Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.65),
+            ),
+          ),
+        ],
       );
     }
     final wsOk = widget.gateway.wsConnected;
@@ -723,6 +745,58 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
           constraints: const BoxConstraints(maxWidth: 880),
           child: Column(
             children: [
+              if (widget.activeProfile.isDemo)
+                Container(
+                  width: double.infinity,
+                  margin: EdgeInsets.only(
+                    top: MediaQuery.paddingOf(context).top + kToolbarHeight,
+                  ),
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+                  decoration: BoxDecoration(
+                    color: palette.accent.withValues(alpha: isDark ? 0.16 : 0.10),
+                    border: Border(
+                      bottom: BorderSide(
+                        color: palette.accent.withValues(alpha: 0.22),
+                        width: 0.7,
+                      ),
+                    ),
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(Icons.science_outlined, size: 16, color: palette.accent),
+                      const SizedBox(width: 8),
+                      const Expanded(
+                        child: Text(
+                          '本地体验模式 · 数据仅存本机',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w500),
+                        ),
+                      ),
+                      TextButton(
+                        style: TextButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
+                          minimumSize: const Size(0, 28),
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        ),
+                        onPressed: () {
+                          final nav = Navigator.of(context);
+                          nav.push(
+                            MaterialPageRoute(
+                              builder: (_) => PairingScreen(
+                                onSave: (p) async {
+                                  await widget.onUpsertProfile(p);
+                                  if (nav.mounted) nav.pop();
+                                },
+                              ),
+                            ),
+                          );
+                        },
+                        child: const Text('去配对连接', style: TextStyle(fontSize: 12.5)),
+                      ),
+                    ],
+                  ),
+                ),
               Expanded(
                 child: Stack(
                   children: [
@@ -765,13 +839,15 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                                 parent: AlwaysScrollableScrollPhysics(),
                               ),
                               padding: EdgeInsets.only(
-                                top: MediaQuery.paddingOf(context).top + kToolbarHeight + 8,
+                                top: widget.activeProfile.isDemo
+                                    ? 8
+                                    : MediaQuery.paddingOf(context).top + kToolbarHeight + 8,
                                 bottom: 14,
                               ),
                               itemCount: msgs.length + 1,
                               itemBuilder: (context, index) {
                                 if (index == 0) {
-                                  if (!_hasMoreHistory) {
+                                  if (!_hasMoreHistory || widget.activeProfile.isDemo) {
                                     return const SizedBox(height: 8);
                                   }
                                   return Center(

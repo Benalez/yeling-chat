@@ -168,7 +168,10 @@ class _AstrChatAppState extends State<AstrChatApp> with WidgetsBindingObserver {
             darkTheme: YelingTheme.darkTheme(cfg),
             themeMode: cfg.mode.toFlutterThemeMode(),
             home: _active == null
-                ? PairingScreen(onSave: _upsertProfile)
+                ? PairingScreen(
+                    onSave: _upsertProfile,
+                    onEnterDemo: () => _upsertProfile(ServerProfile.demo()),
+                  )
                 : ChatScreen(
                     profiles: _profiles,
                     activeProfile: _active!,

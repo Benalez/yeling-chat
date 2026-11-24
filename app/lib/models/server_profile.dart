@@ -64,7 +64,23 @@ class ServerProfile {
 
   String get cleanRoomId => roomId.trim().isEmpty ? 'default' : roomId.trim();
 
+  bool get isDemo => httpBaseUrl.trim().toLowerCase().startsWith('demo://');
+
   bool get isSecureHttps => httpBaseUrl.trim().toLowerCase().startsWith('https://');
+
+  static ServerProfile demo() {
+    return const ServerProfile(
+      id: 'demo_local_preview',
+      name: '本地体验模式',
+      httpBaseUrl: 'demo://local',
+      wsUrl: 'demo://local/ws',
+      accessToken: 'demo',
+      botName: '星伴 (演示)',
+      userName: '我',
+      botUin: '100000001',
+      userUin: '200000001',
+    );
+  }
 
   String get healthWebhookUrl =>
       '$httpBaseUrl/api/v1/health/webhook?token=${Uri.encodeQueryComponent(accessToken)}'

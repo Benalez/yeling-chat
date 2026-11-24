@@ -65,8 +65,12 @@ class GatewayClient extends ChangeNotifier {
   bool _isForeground = true;
   bool _pausedInBackground = false;
   int _reconnectAttempt = 0;
+  int _demoSeqCounter = 0;
+  int _demoReplyIndex = 0;
+  PushSettings _demoPushSettings = const PushSettings();
 
   bool get _isMobile => !kIsWeb && (Platform.isIOS || Platform.isAndroid);
+  bool get isDemoMode => _profile?.isDemo == true;
 
   final List<ChatMessage> _messages = [];
   final Map<int, ChatMessage> _byOnebotId = {};
@@ -179,9 +183,132 @@ class GatewayClient extends ChangeNotifier {
     for (final msg in cached) {
       _insertLocalMessage(msg, persist: false);
     }
+
+    if (profile.isDemo) {
+      wsConnected = true;
+      onebotConnected = true;
+      bridgeConnected = true;
+      pushConfigured = _demoPushSettings.isConfigured;
+      gatewayMode = 'demo-local';
+      connectionError = null;
+      if (_messages.isEmpty) {
+        await _seedDemoMessages(profile);
+      }
+      _demoSeqCounter = latestSeqId > 0 ? latestSeqId : _messages.length;
+      lastReadSeqId = latestSeqId;
+      notifyListeners();
+      return;
+    }
+
     notifyListeners();
 
     await _connectAndSync();
+  }
+
+  Future<void> _seedDemoMessages(ServerProfile prof) async {
+    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    final seeded = <ChatMessage>[
+      ChatMessage(
+        seqId: 1,
+        onebotMsgId: 100001,
+        direction: 'bot',
+        senderUin: prof.botUin,
+        receiverUin: prof.userUin,
+        senderName: prof.botName,
+        segments: const [
+          MessageSegment(
+            type: 'text',
+            text: '欢迎进入 AstrChat 本地体验模式 ✨\n无需先配对网关，你现在就能直接观察完整聊天 UI、主题配色、头像、快捷指令与设置页。',
+          ),
+        ],
+        plainText: '欢迎进入 AstrChat 本地体验模式 ✨\n无需先配对网关，你现在就能直接观察完整聊天 UI、主题配色、头像、快捷指令与设置页。',
+        createdAt: now - 420,
+      ),
+      ChatMessage(
+        seqId: 2,
+        onebotMsgId: 100002,
+        direction: 'bot',
+        senderUin: prof.botUin,
+        receiverUin: prof.userUin,
+        senderName: prof.botName,
+        segments: const [
+          MessageSegment(
+            type: 'text',
+            text: '你可以直接给我发文字、点底部 + 号发图/文件或快捷指令、点左下角麦克风录本地语音试听，或者右滑任意气泡引用回复～',
+          ),
+        ],
+        plainText: '你可以直接给我发文字、点底部 + 号发图/文件或快捷指令、点左下角麦克风录本地语音试听，或者右滑任意气泡引用回复～',
+        createdAt: now - 405,
+      ),
+      ChatMessage(
+        seqId: 3,
+        onebotMsgId: 100003,
+        direction: 'user',
+        senderUin: prof.userUin,
+        receiverUin: prof.botUin,
+        senderName: prof.userName,
+        segments: const [
+          MessageSegment(type: 'text', text: '先看看引用回复、时间分组和气泡配色效果怎么样'),
+        ],
+        plainText: '先看看引用回复、时间分组和气泡配色效果怎么样',
+        createdAt: now - 60,
+      ),
+      ChatMessage(
+        seqId: 4,
+        onebotMsgId: 100004,
+        direction: 'bot',
+        senderUin: prof.botUin,
+        receiverUin: prof.userUin,
+        senderName: prof.botName,
+        replyToMsgId: 100003,
+        segments: const [
+          MessageSegment(type: 'reply', replyId: 100003),
+          MessageSegment(
+            type: 'text',
+            text: '就像这样！点击上面的引用条会自动跳转高亮原消息；双击我的头像还能「戳一戳」，点右上角设置图标可以实时切换主题色和头像～',
+          ),
+        ],
+        plainText: '就像这样！点击上面的引用条会自动跳转高亮原消息；双击我的头像还能「戳一戳」，点右上角设置图标可以实时切换主题色和头像～',
+        createdAt: now - 45,
+      ),
+      ChatMessage(
+        seqId: 5,
+        onebotMsgId: 100005,
+        direction: 'system',
+        senderUin: '0',
+        receiverUin: prof.userUin,
+        senderName: '系统',
+        segments: const [
+          MessageSegment(
+            type: 'text',
+            text: '当前为本地体验模式，消息与媒体仅缓存在本机。随时可点顶部「去配对连接」接入真实网关。',
+          ),
+        ],
+        plainText: '当前为本地体验模式，消息与媒体仅缓存在本机。随时可点顶部「去配对连接」接入真实网关。',
+        createdAt: now - 35,
+      ),
+    ];
+    for (final msg in seeded) {
+      _insertLocalMessage(msg, persist: false);
+    }
+    await store.upsertMessages(prof.id, seeded);
+    _demoSeqCounter = 5;
+  }
+
+  Future<void> resetDemoConversation() async {
+    final prof = _profile;
+    if (prof == null || !prof.isDemo) return;
+    await store.deleteProfileData(prof.id);
+    _messages.clear();
+    _byOnebotId.clear();
+    _seenSeqIds.clear();
+    latestSeqId = 0;
+    lastReadSeqId = 0;
+    _demoSeqCounter = 0;
+    _demoReplyIndex = 0;
+    await _seedDemoMessages(prof);
+    lastReadSeqId = latestSeqId;
+    notifyListeners();
   }
 
   Future<void> _loadCachedAvatars(String profileId) async {
@@ -233,6 +360,7 @@ class GatewayClient extends ChangeNotifier {
   /// (Bark/ntfy) as soon as iOS suspends the app without closing its TCP socket.
   Future<void> setAppForeground(bool foreground) async {
     _isForeground = foreground;
+    if (isDemoMode) return;
     if (foreground) {
       _pausedInBackground = false;
       _sendPresenceFrame(true);
@@ -447,7 +575,7 @@ class GatewayClient extends ChangeNotifier {
   Future<void> syncMessages() async {
     final prof = _profile;
     final client = _httpClient;
-    if (prof == null || client == null) return;
+    if (prof == null || prof.isDemo || client == null) return;
     try {
       var cursor = latestSeqId;
       var hasMore = true;
@@ -486,7 +614,7 @@ class GatewayClient extends ChangeNotifier {
   Future<bool> loadOlderHistory() async {
     final prof = _profile;
     final client = _httpClient;
-    if (prof == null || client == null) return false;
+    if (prof == null || prof.isDemo || client == null) return false;
     final firstSeq = _messages.where((m) => m.seqId > 0).map((m) => m.seqId).fold<int?>(
           null,
           (prev, s) => prev == null || s < prev ? s : prev,
@@ -560,10 +688,35 @@ class GatewayClient extends ChangeNotifier {
   }) async {
     final prof = _profile;
     if (prof == null || segments.isEmpty) return;
-    _ensureHttpClient();
 
     final cid = retryClientMsgId ?? _uuid.v4();
     final plain = segments.where((s) => s.type == 'text').map((s) => s.text).join();
+
+    if (prof.isDemo) {
+      final seqId = ++_demoSeqCounter;
+      final obId = 100000 + seqId;
+      final userMsg = ChatMessage(
+        seqId: seqId,
+        onebotMsgId: obId,
+        direction: 'user',
+        senderUin: prof.userUin,
+        receiverUin: prof.botUin,
+        senderName: prof.userName,
+        segments: segments,
+        plainText: plain,
+        replyToMsgId: replyToMsgId,
+        clientMsgId: cid,
+        createdAt: DateTime.now().millisecondsSinceEpoch ~/ 1000,
+        sendStatus: MessageSendStatus.sent,
+      );
+      _insertLocalMessage(userMsg, persist: true);
+      lastReadSeqId = latestSeqId;
+      notifyListeners();
+      unawaited(_scheduleDemoReply(prof, userMsg));
+      return;
+    }
+
+    _ensureHttpClient();
     final optimistic = ChatMessage(
       seqId: 0,
       onebotMsgId: 0,
@@ -616,9 +769,125 @@ class GatewayClient extends ChangeNotifier {
     }
   }
 
+  Future<void> _scheduleDemoReply(ServerProfile prof, ChatMessage userMsg) async {
+    final targetId = prof.id;
+    await Future<void>.delayed(const Duration(milliseconds: 280));
+    if (_disposed || _profile?.id != targetId || _profile?.isDemo != true) return;
+    _setTyping(true, ttlSeconds: 5);
+
+    await Future<void>.delayed(const Duration(milliseconds: 680));
+    if (_disposed || _profile?.id != targetId || _profile?.isDemo != true) return;
+    _setTyping(false);
+
+    final active = _profile!;
+    final replyText = _buildDemoReplyText(active, userMsg);
+    final seqId = ++_demoSeqCounter;
+    final obId = 100000 + seqId;
+    final shouldQuote = userMsg.replyToMsgId != null;
+    final botMsg = ChatMessage(
+      seqId: seqId,
+      onebotMsgId: obId,
+      direction: 'bot',
+      senderUin: active.botUin,
+      receiverUin: active.userUin,
+      senderName: active.botName,
+      replyToMsgId: shouldQuote ? userMsg.onebotMsgId : null,
+      segments: [
+        if (shouldQuote) MessageSegment(type: 'reply', replyId: userMsg.onebotMsgId),
+        MessageSegment(type: 'text', text: replyText),
+      ],
+      plainText: replyText,
+      createdAt: DateTime.now().millisecondsSinceEpoch ~/ 1000,
+    );
+    _insertLocalMessage(botMsg, persist: true);
+    lastReadSeqId = latestSeqId;
+    notifyListeners();
+  }
+
+  String _buildDemoReplyText(ServerProfile prof, ChatMessage userMsg) {
+    final types = userMsg.segments.map((s) => s.type).toSet();
+    if (types.contains('image')) {
+      return '收到你发的图片啦！点开图片可以全屏缩放预览，长按图片还能直接存为「自定义表情包」哦 ✨';
+    }
+    if (types.contains('record')) {
+      return '收到你的本地语音啦 🎙️ 点击气泡即可直接回放试听；连接真实网关后会自动发送给 AstrBot 进行语音识别与回复。';
+    }
+    if (types.contains('video') || types.contains('file')) {
+      final fileSeg = userMsg.segments.firstWhere(
+        (s) => s.type == 'video' || s.type == 'file',
+        orElse: () => userMsg.segments.first,
+      );
+      final name = fileSeg.filename.isNotEmpty ? fileSeg.filename : '附件';
+      return '收到你发的「$name」啦！当前处于离线演示模式，媒体文件仅缓存在本机。';
+    }
+
+    final text = userMsg.plainText.trim();
+    final lower = text.toLowerCase();
+    if (lower.startsWith('/help')) {
+      return '【本地体验模式 · 快捷指令示例】\n'
+          '• /语音 状态 — 查看语音模式示例\n'
+          '• /reset — 模拟重置上下文\n'
+          '• 在底部 + 号面板点「编辑指令」可自定义快捷按钮\n'
+          '• 也可以直接发图片、表情、录音或测试引用回复～';
+    }
+    if (text.contains('/语音')) {
+      return '【演示】语音回复功能已就绪：绑定真实的 Cloudflare 网关 + 家里 AstrBot 桥接后，这里就会收到真实语音气泡！';
+    }
+    if (lower.startsWith('/reset')) {
+      return '【演示】已模拟清空本轮上下文记忆！你可以继续发消息观察多条连续气泡的排版与动画效果～';
+    }
+    if (userMsg.replyToMsgId != null) {
+      final preview = text.length > 26 ? '${text.substring(0, 26)}…' : text;
+      return '收到你的引用回复啦！「${preview.isEmpty ? '[媒体消息]' : preview}」——点上方引用条可以直接定位高亮原消息 👍';
+    }
+    if (text.contains('主题') || text.contains('配色') || text.contains('颜色') || text.contains('深色')) {
+      return '点右上角设置图标 ->「界面配色自定义」，可以随时切换浅色/深色/跟随系统、气泡风格和强调色，修改后会立刻生效！';
+    }
+    if (text.contains('头像') || text.contains('昵称') || text.contains('名字')) {
+      return '点击左上角头像或进入设置页，可以随时更换「${prof.botName}」和「${prof.userName}」的昵称与自定义头像，体验模式下也会保存本机效果～';
+    }
+    if (text.contains('推送') || lower.contains('bark') || lower.contains('ntfy')) {
+      return '进入右上角设置页 ->「iOS 锁屏推送 (Bark / ntfy)」，可以先浏览配置界面并点「测试推送」体验；连接真实网关后即可收到锁屏通知。';
+    }
+
+    final preview = text.length > 32 ? '${text.substring(0, 32)}…' : text;
+    final replies = <String>[
+      '收到啦：「$preview」\n现在是本地体验模式，你可以试试连续发几条消息看紧凑分组、右滑气泡引用回复，或点底部 + 号发图与自定义快捷指令～',
+      '嗯嗯，我看到你发的「$preview」了 ✨ 如果要接入真实的 AstrBot 或 Cloudflare 网关，随时点顶部「去配对连接」即可！',
+      '「$preview」——已收到！演示模式下所有消息、表情、图片和本地录音都会即时响应，方便你完整体验 App 界面。',
+    ];
+    final reply = replies[_demoReplyIndex % replies.length];
+    _demoReplyIndex++;
+    return reply;
+  }
+
   Future<MessageSegment?> uploadMediaFile(File file, {required String kind}) async {
     final prof = _profile;
     if (prof == null) return null;
+    if (prof.isDemo) {
+      if (!await file.exists()) return null;
+      final mediaId = 'demo_${_uuid.v4().replaceAll('-', '').substring(0, 12)}';
+      final rawExt = p.extension(file.path).toLowerCase();
+      final ext = rawExt.isNotEmpty
+          ? rawExt
+          : (kind == 'record'
+              ? '.m4a'
+              : kind == 'image'
+                  ? '.jpg'
+                  : '.bin');
+      final cacheFile = await store.mediaCacheFile(prof.id, mediaId, ext);
+      await file.copy(cacheFile.path);
+      final size = await cacheFile.length();
+      final basename = p.basename(file.path).trim();
+      final filename = basename.isNotEmpty ? basename : '$mediaId$ext';
+      return MessageSegment(
+        type: kind,
+        mediaId: mediaId,
+        url: 'demo://media/$mediaId',
+        filename: filename,
+        sizeBytes: size,
+      );
+    }
     _ensureHttpClient();
     final req = http.MultipartRequest(
       'POST',
@@ -638,7 +907,6 @@ class GatewayClient extends ChangeNotifier {
   Future<File?> getOrFetchMediaFile(MessageSegment seg) async {
     final prof = _profile;
     if (prof == null) return null;
-    _ensureHttpClient();
 
     final urlParts = seg.url.split('/').where((e) => e.isNotEmpty).toList();
     final mediaId = seg.mediaId.isNotEmpty
@@ -654,6 +922,9 @@ class GatewayClient extends ChangeNotifier {
       return targetFile;
     }
 
+    if (prof.isDemo) return null;
+    _ensureHttpClient();
+
     final urlPath = seg.url.startsWith('http')
         ? seg.url
         : '${prof.httpBaseUrl}${seg.url.startsWith('/') ? seg.url : '/api/v1/media/$mediaId'}';
@@ -666,6 +937,47 @@ class GatewayClient extends ChangeNotifier {
   Future<bool> sendPoke() async {
     final prof = _profile;
     if (prof == null) return false;
+    if (prof.isDemo) {
+      _insertLocalMessage(
+        ChatMessage(
+          seqId: 0,
+          onebotMsgId: 0,
+          direction: 'system',
+          senderUin: prof.userUin,
+          receiverUin: prof.botUin,
+          senderName: '系统',
+          segments: [MessageSegment(type: 'text', text: '你戳了戳 ${prof.botName}')],
+          plainText: '你戳了戳 ${prof.botName}',
+          createdAt: DateTime.now().millisecondsSinceEpoch ~/ 1000,
+        ),
+        persist: false,
+      );
+      notifyListeners();
+      final targetId = prof.id;
+      unawaited(
+        Future<void>.delayed(const Duration(milliseconds: 700), () {
+          if (_disposed || _profile?.id != targetId || _profile?.isDemo != true) return;
+          final bot = _profile!.botName;
+          _pokeController.add('$bot 回戳了戳你');
+          _insertLocalMessage(
+            ChatMessage(
+              seqId: 0,
+              onebotMsgId: 0,
+              direction: 'system',
+              senderUin: '0',
+              receiverUin: _profile!.userUin,
+              senderName: '系统',
+              segments: [MessageSegment(type: 'text', text: '$bot 回戳了戳你')],
+              plainText: '$bot 回戳了戳你',
+              createdAt: DateTime.now().millisecondsSinceEpoch ~/ 1000,
+            ),
+            persist: false,
+          );
+          notifyListeners();
+        }),
+      );
+      return true;
+    }
     _ensureHttpClient();
     try {
       final res = await _httpClient!.post(
@@ -700,6 +1012,7 @@ class GatewayClient extends ChangeNotifier {
     final prof = _profile;
     if (prof == null || seqId <= lastReadSeqId) return;
     lastReadSeqId = seqId;
+    if (prof.isDemo) return;
     _ensureHttpClient();
     try {
       await _httpClient!.post(
@@ -772,6 +1085,21 @@ class GatewayClient extends ChangeNotifier {
   Future<bool> uploadAvatar(File file, {String role = 'bot'}) async {
     final prof = _profile;
     if (prof == null) return false;
+    if (prof.isDemo) {
+      try {
+        final rawBytes = await file.readAsBytes();
+        if (rawBytes.isEmpty) return false;
+        await _setRoleAvatar(
+          prof.id,
+          role,
+          rawBytes,
+          'demo_${DateTime.now().millisecondsSinceEpoch}',
+        );
+        return true;
+      } catch (_) {
+        return false;
+      }
+    }
     _ensureHttpClient();
     try {
       final rawBytes = await file.readAsBytes();
@@ -798,6 +1126,10 @@ class GatewayClient extends ChangeNotifier {
   Future<bool> resetAvatar({String role = 'bot'}) async {
     final prof = _profile;
     if (prof == null) return false;
+    if (prof.isDemo) {
+      await _setRoleAvatar(prof.id, role, null, '');
+      return true;
+    }
     _ensureHttpClient();
     try {
       final res = await _httpClient!.delete(
@@ -815,6 +1147,9 @@ class GatewayClient extends ChangeNotifier {
   Future<Map<String, dynamic>?> fetchPairing() async {
     final prof = _profile;
     if (prof == null) return null;
+    if (prof.isDemo) {
+      return {'uri': prof.toPairingUri(), 'astrchat_uri': prof.toPairingUri()};
+    }
     _ensureHttpClient();
     final res = await _httpClient!.get(
       Uri.parse('${prof.httpBaseUrl}/api/v1/pairing'),
@@ -827,6 +1162,9 @@ class GatewayClient extends ChangeNotifier {
   Future<Map<String, dynamic>> testPush() async {
     final prof = _profile;
     if (prof == null) return {'ok': false, 'detail': '未选择配置'};
+    if (prof.isDemo) {
+      return {'ok': true, 'demo': true, 'detail': '本地体验模式模拟推送成功'};
+    }
     _ensureHttpClient();
     final res = await _httpClient!.post(
       Uri.parse('${prof.httpBaseUrl}/api/v1/push/test'),
@@ -886,6 +1224,17 @@ class GatewayClient extends ChangeNotifier {
   }) async {
     final prof = _profile;
     if (prof == null) return null;
+    if (prof.isDemo) {
+      final updated = prof.copyWith(
+        botName: (botName != null && botName.trim().isNotEmpty) ? botName.trim() : prof.botName,
+        userName: (userName != null && userName.trim().isNotEmpty) ? userName.trim() : prof.userName,
+        quickActions: quickActions ?? prof.quickActions,
+      );
+      _profile = updated;
+      await onProfileSynced?.call(updated);
+      notifyListeners();
+      return updated;
+    }
     _ensureHttpClient();
     try {
       final payload = <String, dynamic>{
@@ -911,6 +1260,7 @@ class GatewayClient extends ChangeNotifier {
   Future<PushSettings?> fetchPushSettings() async {
     final prof = _profile;
     if (prof == null) return null;
+    if (prof.isDemo) return _demoPushSettings;
     _ensureHttpClient();
     try {
       final res = await _httpClient!.get(
@@ -934,6 +1284,12 @@ class GatewayClient extends ChangeNotifier {
   Future<bool> updatePushSettings(PushSettings settings) async {
     final prof = _profile;
     if (prof == null) return false;
+    if (prof.isDemo) {
+      _demoPushSettings = settings;
+      pushConfigured = settings.isConfigured;
+      notifyListeners();
+      return true;
+    }
     _ensureHttpClient();
     try {
       final res = await _httpClient!.put(
@@ -954,6 +1310,14 @@ class GatewayClient extends ChangeNotifier {
   Future<Map<String, dynamic>?> fetchLatestHealth() async {
     final prof = _profile;
     if (prof == null) return null;
+    if (prof.isDemo) {
+      return const {
+        'recorded_at': '演示数据 · 今天',
+        'steps': 8240,
+        'resting_bpm': 64,
+        'sleep_hours': 7.5,
+      };
+    }
     _ensureHttpClient();
     try {
       final res = await _httpClient!.get(
@@ -972,7 +1336,7 @@ class GatewayClient extends ChangeNotifier {
   Future<bool> syncStickers() async {
     final prof = _profile;
     final client = _httpClient;
-    if (prof == null || client == null) return false;
+    if (prof == null || prof.isDemo || client == null) return prof?.isDemo == true;
     try {
       final res = await client.get(
         Uri.parse('${prof.httpBaseUrl}/api/v1/stickers'),
@@ -1050,7 +1414,7 @@ class GatewayClient extends ChangeNotifier {
     );
 
     final prof = _profile;
-    if (prof != null) {
+    if (prof != null && !prof.isDemo) {
       _ensureHttpClient();
       try {
         final uri = Uri.parse('${prof.httpBaseUrl}/api/v1/stickers').replace(
@@ -1115,7 +1479,7 @@ class GatewayClient extends ChangeNotifier {
 
     final prof = _profile;
     final targetId = sticker.mediaId.isNotEmpty ? sticker.mediaId : sticker.id;
-    if (prof != null && _httpClient != null && targetId.isNotEmpty) {
+    if (prof != null && !prof.isDemo && _httpClient != null && targetId.isNotEmpty) {
       try {
         await _httpClient!.delete(
           Uri.parse('${prof.httpBaseUrl}/api/v1/stickers/$targetId'),
@@ -1148,7 +1512,7 @@ class GatewayClient extends ChangeNotifier {
     CustomSticker sticker, {
     int? replyToMsgId,
   }) async {
-    if (sticker.mediaId.isNotEmpty) {
+    if (sticker.mediaId.isNotEmpty && (!sticker.mediaId.startsWith('demo_') || isDemoMode)) {
       await sendSegments(
         [
           MessageSegment(

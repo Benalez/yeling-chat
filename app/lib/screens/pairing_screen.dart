@@ -1,8 +1,10 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 
 import '../models/quick_action.dart';
@@ -15,10 +17,12 @@ class PairingScreen extends StatefulWidget {
     super.key,
     this.initialProfile,
     required this.onSave,
+    this.onEnterDemo,
   });
 
   final ServerProfile? initialProfile;
   final Future<void> Function(ServerProfile profile) onSave;
+  final Future<void> Function()? onEnterDemo;
 
   @override
   State<PairingScreen> createState() => _PairingScreenState();
@@ -41,7 +45,7 @@ class _PairingScreenState extends State<PairingScreen> {
   void initState() {
     super.initState();
     final init = widget.initialProfile;
-    if (init != null) {
+    if (init != null && !init.isDemo) {
       _nameCtrl.text = init.name;
       _httpCtrl.text = init.httpBaseUrl;
       _tokenCtrl.text = init.accessToken;
@@ -127,7 +131,7 @@ class _PairingScreenState extends State<PairingScreen> {
     if (http.isNotEmpty && !http.startsWith('http://') && !http.startsWith('https://')) {
       http = 'https://$http';
     }
-    final existing = widget.initialProfile;
+    final existing = widget.initialProfile?.isDemo == true ? null : widget.initialProfile;
     final resolvedBotName = _probe?.botName.isNotEmpty == true
         ? _probe!.botName
         : (existing?.botName ?? (_nameCtrl.text.trim().isNotEmpty ? _nameCtrl.text.trim() : 'AI 伙伴'));
@@ -281,6 +285,17 @@ class _PairingScreenState extends State<PairingScreen> {
                           ),
                         ],
                       ),
+                      if (widget.onEnterDemo != null) ...[
+                        const SizedBox(height: 10),
+                        SizedBox(
+                          width: double.infinity,
+                          child: FilledButton.tonalIcon(
+                            onPressed: widget.onEnterDemo,
+                            icon: const Icon(Icons.visibility_outlined, size: 18),
+                            label: const Text('暂不配对 · 进入本地体验模式（预览聊天与全部 UI）'),
+                          ),
+                        ),
+                      ],
                     ],
                   ),
                 ),
@@ -440,25 +455,257 @@ class _QrScannerPage extends StatefulWidget {
   State<_QrScannerPage> createState() => _QrScannerPageState();
 }
 
-class _QrScannerPageState extends State<_QrScannerPage> {
+class _QrScannerPageState extends State<_QrScannerPage> with WidgetsBindingObserver {
+  late final MobileScannerController _controller;
   bool _handled = false;
+  bool _torchOn = false;
+  bool _scanningGallery = false;
+  String? _lastNonPairingValue;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _controller = MobileScannerController(
+      detectionSpeed: DetectionSpeed.noDuplicates,
+      formats: const [BarcodeFormat.qrCode],
+    );
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (!_controller.value.isInitialized) return;
+    switch (state) {
+      case AppLifecycleState.resumed:
+        if (!_controller.value.isRunning) {
+          unawaited(_controller.start().catchError((_) {}));
+        }
+      case AppLifecycleState.inactive:
+      case AppLifecycleState.paused:
+      case AppLifecycleState.detached:
+        if (_controller.value.isRunning) {
+          unawaited(_controller.stop().catchError((_) {}));
+        }
+      case AppLifecycleState.hidden:
+        break;
+    }
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _acceptBarcodeCapture(BarcodeCapture capture) {
+    if (_handled) return;
+    String? nonPairing;
+    for (final barcode in capture.barcodes) {
+      final val = barcode.rawValue;
+      if (val == null || val.isEmpty) continue;
+      if (ServerProfile.looksLikePairingInput(val)) {
+        _handled = true;
+        HapticFeedback.mediumImpact();
+        Navigator.of(context).pop(val);
+        return;
+      }
+      nonPairing = val;
+    }
+    if (nonPairing != null && nonPairing != _lastNonPairingValue && mounted) {
+      _lastNonPairingValue = nonPairing;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('已识别到二维码，但不是有效的 AstrChat 配对码'),
+          duration: Duration(seconds: 2),
+        ),
+      );
+    }
+  }
+
+  Future<void> _scanFromGallery() async {
+    if (_scanningGallery || _handled) return;
+    setState(() => _scanningGallery = true);
+    try {
+      final picked = await ImagePicker().pickImage(source: ImageSource.gallery);
+      if (picked == null || !mounted) return;
+      final capture = await _controller.analyzeImage(picked.path);
+      if (!mounted) return;
+      if (capture != null && capture.barcodes.isNotEmpty) {
+        for (final barcode in capture.barcodes) {
+          final val = barcode.rawValue;
+          if (val != null && ServerProfile.looksLikePairingInput(val)) {
+            _handled = true;
+            Navigator.of(context).pop(val);
+            return;
+          }
+        }
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('识别到了二维码，但不是有效的 AstrChat 配对码')),
+        );
+      } else {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('图片中未识别到二维码，请换一张清晰截图')),
+        );
+      }
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('相册二维码识别失败：$e')),
+      );
+    } finally {
+      if (mounted) setState(() => _scanningGallery = false);
+    }
+  }
+
+  String _describeScannerError(MobileScannerException error) {
+    switch (error.errorCode) {
+      case MobileScannerErrorCode.permissionDenied:
+        return '未获得相机权限，请在系统设置中允许 AstrChat 使用相机，或直接点下方「从相册识别二维码」。';
+      case MobileScannerErrorCode.unsupported:
+        return '当前设备不支持实时相机扫码，请使用「从相册识别二维码」或粘贴配对串。';
+      default:
+        final detail = error.errorDetails?.message;
+        return detail != null && detail.isNotEmpty
+            ? '相机初始化异常 (${error.errorCode.name})：$detail'
+            : '相机启动失败 (${error.errorCode.name})，可点击重试或直接从相册识别二维码。';
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('扫描配对二维码')),
-      body: MobileScanner(
-        onDetect: (capture) {
-          if (_handled) return;
-          for (final barcode in capture.barcodes) {
-            final val = barcode.rawValue;
-            if (val != null && ServerProfile.looksLikePairingInput(val)) {
-              _handled = true;
-              Navigator.of(context).pop(val);
-              break;
-            }
-          }
-        },
+      backgroundColor: Colors.black,
+      appBar: AppBar(
+        title: const Text('扫描配对二维码'),
+        actions: [
+          IconButton(
+            tooltip: '相册选二维码',
+            onPressed: _scanningGallery ? null : _scanFromGallery,
+            icon: _scanningGallery
+                ? const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.photo_library_outlined),
+          ),
+          IconButton(
+            tooltip: '闪光灯',
+            onPressed: () async {
+              try {
+                await _controller.toggleTorch();
+                if (mounted) setState(() => _torchOn = !_torchOn);
+              } catch (_) {}
+            },
+            icon: Icon(_torchOn ? Icons.flash_on : Icons.flash_off),
+          ),
+          IconButton(
+            tooltip: '切换摄像头',
+            onPressed: () async {
+              try {
+                await _controller.switchCamera();
+              } catch (_) {}
+            },
+            icon: const Icon(Icons.cameraswitch_outlined),
+          ),
+        ],
+      ),
+      body: Stack(
+        fit: StackFit.expand,
+        children: [
+          MobileScanner(
+            controller: _controller,
+            onDetect: _acceptBarcodeCapture,
+            errorBuilder: (context, error) {
+              return Center(
+                child: Padding(
+                  padding: const EdgeInsets.all(24),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(Icons.videocam_off_outlined, size: 48, color: Colors.white70),
+                      const SizedBox(height: 12),
+                      Text(
+                        _describeScannerError(error),
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(color: Colors.white70, fontSize: 14, height: 1.45),
+                      ),
+                      const SizedBox(height: 18),
+                      Wrap(
+                        spacing: 10,
+                        runSpacing: 10,
+                        alignment: WrapAlignment.center,
+                        children: [
+                          OutlinedButton.icon(
+                            style: OutlinedButton.styleFrom(foregroundColor: Colors.white),
+                            onPressed: () async {
+                              try {
+                                await _controller.stop();
+                              } catch (_) {}
+                              try {
+                                await _controller.start();
+                              } catch (_) {}
+                            },
+                            icon: const Icon(Icons.refresh, size: 18),
+                            label: const Text('重试打开相机'),
+                          ),
+                          FilledButton.icon(
+                            onPressed: _scanFromGallery,
+                            icon: const Icon(Icons.photo_library_outlined, size: 18),
+                            label: const Text('从相册识别二维码'),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            },
+          ),
+          ValueListenableBuilder<MobileScannerState>(
+            valueListenable: _controller,
+            builder: (context, state, _) {
+              if (!state.isRunning || state.error != null) {
+                return const SizedBox.shrink();
+              }
+              return IgnorePointer(
+                child: Center(
+                  child: Container(
+                    width: 248,
+                    height: 248,
+                    decoration: BoxDecoration(
+                      border: Border.all(color: Colors.white.withValues(alpha: 0.85), width: 2),
+                      borderRadius: BorderRadius.circular(20),
+                    ),
+                  ),
+                ),
+              );
+            },
+          ),
+          Positioned(
+            left: 20,
+            right: 20,
+            bottom: 36,
+            child: SafeArea(
+              top: false,
+              child: Center(
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                  decoration: BoxDecoration(
+                    color: Colors.black54,
+                    borderRadius: BorderRadius.circular(20),
+                  ),
+                  child: const Text(
+                    '将 astrchat:// 或 yeling:// 配对二维码对准框内，或点右上角从相册选图',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(color: Colors.white, fontSize: 12.5),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }
