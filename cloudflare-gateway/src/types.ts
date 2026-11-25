@@ -120,6 +120,8 @@ export interface HealthRecord {
   heart_rate_min?: number;
   active_energy_kcal?: number;
   exercise_minutes?: number;
+  distance_m?: number;
+  stress?: number;
   blood_oxygen?: number;
 }
 

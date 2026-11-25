@@ -9,7 +9,16 @@ import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.hardware.Sensor;
+import android.hardware.SensorEvent;
+import android.hardware.SensorEventListener;
+import android.hardware.SensorManager;
 import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
+
+import java.util.HashMap;
+import java.util.Map;
 
 import io.flutter.embedding.engine.plugins.FlutterPlugin;
 import io.flutter.embedding.engine.plugins.activity.ActivityAware;
@@ -26,12 +35,14 @@ public class AstrchatNotifierPlugin implements
 
     private static final String CHANNEL_NAME = "com.astrchat/notifier";
     private static final int REQ_CODE_NOTIFICATIONS = 42091;
+    private static final int REQ_CODE_ACTIVITY = 42092;
 
     private MethodChannel channel;
     private Context appContext;
     private Activity activity;
     private ActivityPluginBinding activityBinding;
     private MethodChannel.Result pendingPermissionResult;
+    private MethodChannel.Result pendingActivityResult;
 
     @Override
     public void onAttachedToEngine(FlutterPluginBinding binding) {
@@ -166,6 +177,22 @@ public class AstrchatNotifierPlugin implements
             return;
         }
 
+        if ("getAndroidHealthEnv".equals(call.method)) {
+            result.success(buildAndroidHealthEnv());
+            return;
+        }
+
+        if ("openAndroidApp".equals(call.method)) {
+            String pkg = call.argument("packageName");
+            result.success(openExternalPackage(pkg));
+            return;
+        }
+
+        if ("readAndroidStepCounter".equals(call.method)) {
+            handleReadStepCounter(result);
+            return;
+        }
+
         if ("cancelAll".equals(call.method)) {
             if (appContext != null) {
                 NotificationManager nm = (NotificationManager) appContext.getSystemService(Context.NOTIFICATION_SERVICE);
@@ -247,17 +274,161 @@ public class AstrchatNotifierPlugin implements
         }
     }
 
-    @Override
-    public boolean onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
-        if (requestCode != REQ_CODE_NOTIFICATIONS) {
+    private boolean isPackageInstalled(String pkg) {
+        if (appContext == null || pkg == null || pkg.isEmpty()) {
             return false;
         }
-        boolean granted = grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED;
-        if (pendingPermissionResult != null) {
-            MethodChannel.Result res = pendingPermissionResult;
-            pendingPermissionResult = null;
-            res.success(granted);
+        try {
+            appContext.getPackageManager().getPackageInfo(pkg, 0);
+            return true;
+        } catch (Exception ignored) {
+            return false;
         }
-        return true;
+    }
+
+    private Map<String, Object> buildAndroidHealthEnv() {
+        Map<String, Object> map = new HashMap<>();
+        map.put("available", true);
+        map.put("sdkInt", Build.VERSION.SDK_INT);
+        boolean hasStepSensor = false;
+        if (appContext != null) {
+            SensorManager sm = (SensorManager) appContext.getSystemService(Context.SENSOR_SERVICE);
+            if (sm != null && sm.getDefaultSensor(Sensor.TYPE_STEP_COUNTER) != null) {
+                hasStepSensor = true;
+            }
+        }
+        map.put("hasStepSensor", hasStepSensor);
+        map.put("miFitnessInstalled", isPackageInstalled("com.mi.health"));
+        map.put("zeppLifeInstalled", isPackageInstalled("com.xiaomi.hm.health"));
+        map.put("healthConnectInstalled",
+                Build.VERSION.SDK_INT >= 34 || isPackageInstalled("com.google.android.apps.healthdata"));
+        map.put("notifyXiaomiInstalled",
+                isPackageInstalled("com.mc.xiaomi1") || isPackageInstalled("com.mc.miband1"));
+        map.put("gadgetbridgeInstalled", isPackageInstalled("nodomain.freeyourgadget.gadgetbridge"));
+        map.put("macrodroidInstalled", isPackageInstalled("com.arlosoft.macrodroid"));
+        return map;
+    }
+
+    private boolean openExternalPackage(String pkg) {
+        if (appContext == null || pkg == null || pkg.isEmpty()) {
+            return false;
+        }
+        try {
+            Intent intent = null;
+            if ("health_connect".equals(pkg)) {
+                if (Build.VERSION.SDK_INT >= 34) {
+                    intent = new Intent("android.health.connect.action.HEALTH_HOME_SETTINGS");
+                } else {
+                    intent = appContext.getPackageManager()
+                            .getLaunchIntentForPackage("com.google.android.apps.healthdata");
+                }
+            } else {
+                intent = appContext.getPackageManager().getLaunchIntentForPackage(pkg);
+            }
+            if (intent == null) {
+                return false;
+            }
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            appContext.startActivity(intent);
+            return true;
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    private void handleReadStepCounter(MethodChannel.Result result) {
+        if (appContext == null) {
+            result.success(null);
+            return;
+        }
+        if (Build.VERSION.SDK_INT >= 29
+                && appContext.checkSelfPermission(Manifest.permission.ACTIVITY_RECOGNITION)
+                != PackageManager.PERMISSION_GRANTED) {
+            if (activity == null) {
+                result.success(null);
+                return;
+            }
+            if (pendingActivityResult != null) {
+                pendingActivityResult.success(null);
+            }
+            pendingActivityResult = result;
+            activity.requestPermissions(
+                    new String[]{Manifest.permission.ACTIVITY_RECOGNITION},
+                    REQ_CODE_ACTIVITY
+            );
+            return;
+        }
+        readStepCounterNow(result);
+    }
+
+    private void readStepCounterNow(final MethodChannel.Result result) {
+        if (appContext == null) {
+            result.success(null);
+            return;
+        }
+        final SensorManager sm = (SensorManager) appContext.getSystemService(Context.SENSOR_SERVICE);
+        if (sm == null) {
+            result.success(null);
+            return;
+        }
+        final Sensor sensor = sm.getDefaultSensor(Sensor.TYPE_STEP_COUNTER);
+        if (sensor == null) {
+            result.success(null);
+            return;
+        }
+        final Handler handler = new Handler(Looper.getMainLooper());
+        final boolean[] completed = new boolean[]{false};
+        final SensorEventListener[] listenerRef = new SensorEventListener[1];
+        listenerRef[0] = new SensorEventListener() {
+            @Override
+            public void onSensorChanged(SensorEvent event) {
+                if (completed[0]) return;
+                completed[0] = true;
+                sm.unregisterListener(this);
+                int steps = event.values != null && event.values.length > 0 ? Math.round(event.values[0]) : 0;
+                handler.post(() -> result.success(steps));
+            }
+
+            @Override
+            public void onAccuracyChanged(Sensor sensor, int accuracy) {}
+        };
+        boolean registered = sm.registerListener(listenerRef[0], sensor, SensorManager.SENSOR_DELAY_NORMAL);
+        if (!registered) {
+            result.success(null);
+            return;
+        }
+        handler.postDelayed(() -> {
+            if (completed[0]) return;
+            completed[0] = true;
+            sm.unregisterListener(listenerRef[0]);
+            result.success(null);
+        }, 2500);
+    }
+
+    @Override
+    public boolean onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        if (requestCode == REQ_CODE_NOTIFICATIONS) {
+            boolean granted = grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED;
+            if (pendingPermissionResult != null) {
+                MethodChannel.Result res = pendingPermissionResult;
+                pendingPermissionResult = null;
+                res.success(granted);
+            }
+            return true;
+        }
+        if (requestCode == REQ_CODE_ACTIVITY) {
+            boolean granted = grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED;
+            if (pendingActivityResult != null) {
+                MethodChannel.Result res = pendingActivityResult;
+                pendingActivityResult = null;
+                if (granted) {
+                    readStepCounterNow(res);
+                } else {
+                    res.success(null);
+                }
+            }
+            return true;
+        }
+        return false;
     }
 }

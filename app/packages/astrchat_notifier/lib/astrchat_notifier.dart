@@ -32,6 +32,40 @@ class AstrchatNotifier {
     } catch (_) {}
   }
 
+  static Future<Map<String, dynamic>> getAndroidHealthEnv() async {
+    try {
+      final raw = await _channel.invokeMethod<dynamic>('getAndroidHealthEnv');
+      if (raw is Map) {
+        return raw.map((k, v) => MapEntry(k.toString(), v));
+      }
+      return const {'available': false};
+    } catch (_) {
+      return const {'available': false};
+    }
+  }
+
+  static Future<bool> openAndroidApp(String packageName) async {
+    try {
+      final ok = await _channel.invokeMethod<bool>('openAndroidApp', {
+        'packageName': packageName,
+      });
+      return ok == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<int?> readAndroidStepCounter() async {
+    try {
+      final val = await _channel.invokeMethod<dynamic>('readAndroidStepCounter');
+      if (val is int) return val;
+      if (val is num) return val.toInt();
+      return null;
+    } catch (_) {
+      return null;
+    }
+  }
+
   static Future<bool> isPermissionGranted() async {
     try {
       final granted = await _channel.invokeMethod<bool>('isPermissionGranted');

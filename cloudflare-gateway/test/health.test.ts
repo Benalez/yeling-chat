@@ -156,4 +156,40 @@ describe("health normalization & merging", () => {
       blood_oxygen: 99,
     });
   });
+
+  it("parses Xiaomi Smart Band / Mi Fitness Chinese & English metrics including stress and split sleep", () => {
+    const res = normalizeAndMergeHealth(
+      {
+        source: "mi_band",
+        步数: "9,420 步",
+        心率: "76 bpm",
+        静息心率: 61,
+        深睡: 96,
+        浅睡: 240,
+        快速眼动: 84,
+        血氧: 98,
+        压力值: 36,
+        卡路里: 385,
+        步行距离: 6520,
+        锻炼时长: 28,
+      },
+      null
+    );
+    expect(res.isTestPing).toBe(false);
+    expect(res.health).toMatchObject({
+      source: "mi_band",
+      steps: 9420,
+      latest_bpm: 76,
+      resting_bpm: 61,
+      sleep_deep_hours: 1.6,
+      sleep_core_hours: 4,
+      sleep_rem_hours: 1.4,
+      sleep_hours: 7,
+      blood_oxygen: 98,
+      stress: 36,
+      active_energy_kcal: 385,
+      distance_m: 6520,
+      exercise_minutes: 28,
+    });
+  });
 });

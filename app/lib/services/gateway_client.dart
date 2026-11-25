@@ -78,6 +78,16 @@ class GatewayClient extends ChangeNotifier {
   int _demoSeqCounter = 0;
   int _demoReplyIndex = 0;
   PushSettings _demoPushSettings = const PushSettings();
+  Map<String, dynamic> _demoHealth = {
+    'recorded_at': '演示数据 · 今天',
+    'source': 'mi_band_demo',
+    'steps': 8240,
+    'resting_bpm': 64,
+    'latest_bpm': 74,
+    'sleep_hours': 7.5,
+    'blood_oxygen': 98,
+    'stress': 34,
+  };
 
   bool get isDemoMode => _profile?.isDemo == true;
   bool get _isIos => !kIsWeb && Platform.isIOS;
@@ -605,6 +615,8 @@ class GatewayClient extends ChangeNotifier {
         final serverSeq = (data['latest_seq_id'] as num?)?.toInt() ?? 0;
         if (serverSeq > latestSeqId) {
           syncMessages();
+        } else if (serverSeq > 0 && latestSeqId > 0 && serverSeq < latestSeqId) {
+          unawaited(_recoverFromServerSeqReset());
         }
         notifyListeners();
       } else if (type == 'profile_updated' && data is Map<String, dynamic>) {
@@ -772,17 +784,60 @@ class GatewayClient extends ChangeNotifier {
     return true;
   }
 
+  /// Recovers cleanly if the user switched an existing profile to a fresh gateway
+  /// whose `seq_id` starts lower than the local cached `latestSeqId`.
+  Future<void> _recoverFromServerSeqReset() async {
+    final prof = _profile;
+    final client = _httpClient;
+    if (prof == null || prof.isDemo || client == null) return;
+    try {
+      final res = await client.get(
+        Uri.parse('${prof.httpBaseUrl}/api/v1/messages/history?limit=50'),
+        headers: _authHeaders,
+      );
+      if (res.statusCode != 200) return;
+      final body = jsonDecode(res.body) as Map<String, dynamic>;
+      final rawList = body['messages'] as List<dynamic>? ?? const [];
+      final parsed = rawList
+          .whereType<Map<String, dynamic>>()
+          .map(ChatMessage.fromGatewayJson)
+          .toList();
+      if (parsed.isEmpty) return;
+
+      final newestLocalTs = _messages.fold<int>(0, (m, e) => e.createdAt > m ? e.createdAt : m);
+      final hasNewerRemote = parsed.any((m) => m.createdAt > newestLocalTs);
+      if (!hasNewerRemote) return;
+
+      // Replace local cache for this profile with the new server's authoritative timeline.
+      await store.deleteProfileData(prof.id);
+      _messages.clear();
+      _byOnebotId.clear();
+      _seenSeqIds.clear();
+      latestSeqId = 0;
+      for (final msg in parsed) {
+        _insertLocalMessage(msg, persist: false);
+      }
+      await store.upsertMessages(prof.id, parsed);
+      final serverLatest = (body['latest_seq_id'] as num?)?.toInt() ?? latestSeqId;
+      latestSeqId = serverLatest;
+      if (latestSeqId > 0) {
+        await markRead(latestSeqId);
+      }
+      notifyListeners();
+    } catch (_) {}
+  }
+
   void _insertLocalMessage(ChatMessage msg, {required bool persist}) {
     final prof = _profile;
-    if (msg.seqId > 0 && _seenSeqIds.contains(msg.seqId)) {
-      return;
-    }
     if (msg.clientMsgId != null && msg.clientMsgId!.isNotEmpty) {
       final existingIdx = _messages.indexWhere((m) => m.clientMsgId == msg.clientMsgId);
       if (existingIdx != -1) {
         _replaceAt(existingIdx, msg, persist: persist);
         return;
       }
+    }
+    if (msg.seqId > 0 && _seenSeqIds.contains(msg.seqId)) {
+      return;
     }
     if (msg.seqId > 0) {
       _seenSeqIds.add(msg.seqId);
@@ -1587,12 +1642,7 @@ class GatewayClient extends ChangeNotifier {
     final prof = _profile;
     if (prof == null) return null;
     if (prof.isDemo) {
-      return const {
-        'recorded_at': '演示数据 · 今天',
-        'steps': 8240,
-        'resting_bpm': 64,
-        'sleep_hours': 7.5,
-      };
+      return Map<String, dynamic>.from(_demoHealth);
     }
     _ensureHttpClient();
     try {
@@ -1606,6 +1656,34 @@ class GatewayClient extends ChangeNotifier {
       return health is Map<String, dynamic> ? health : null;
     } catch (_) {
       return null;
+    }
+  }
+
+  Future<Map<String, dynamic>> reportHealth(Map<String, dynamic> payload) async {
+    final prof = _profile;
+    if (prof == null) return {'ok': false, 'detail': '未选择配置'};
+    if (prof.isDemo) {
+      final merged = Map<String, dynamic>.from(_demoHealth)
+        ..addAll(payload)
+        ..['recorded_at'] = '演示数据 · 刚刚更新';
+      _demoHealth = merged;
+      notifyListeners();
+      return {'ok': true, 'demo': true, 'health': merged};
+    }
+    _ensureHttpClient();
+    try {
+      final res = await _httpClient!.post(
+        Uri.parse('${prof.httpBaseUrl}/api/v1/health/report'),
+        headers: {..._authHeaders, 'Content-Type': 'application/json'},
+        body: jsonEncode(payload),
+      );
+      if (res.statusCode != 200) {
+        return {'ok': false, 'detail': 'HTTP ${res.statusCode}: ${res.body}'};
+      }
+      final body = jsonDecode(res.body) as Map<String, dynamic>;
+      return body;
+    } catch (e) {
+      return {'ok': false, 'detail': '$e'};
     }
   }
 

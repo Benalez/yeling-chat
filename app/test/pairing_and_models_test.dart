@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
@@ -11,6 +12,7 @@ import 'package:yeling_chat/models/quick_action.dart';
 import 'package:yeling_chat/models/server_profile.dart';
 import 'package:yeling_chat/screens/chat_screen.dart';
 import 'package:yeling_chat/services/face_catalog.dart';
+import 'package:yeling_chat/services/miband_health_parser.dart';
 import 'package:yeling_chat/services/sticker_intent.dart';
 import 'package:yeling_chat/widgets/message_bubble.dart';
 import 'package:yeling_chat/widgets/yeling_avatar.dart';
@@ -279,5 +281,38 @@ void main() {
     expect(FaceCatalog.items.length, greaterThanOrEqualTo(45));
     FaceCatalog.recordRecent('179');
     expect(FaceCatalog.recentFaces.first.id, '179');
+  });
+
+  test('MiBandHealthParser parses Mi Fitness CSV and Zepp Life CSV cleanly', () {
+    const miFitnessCsv = 'Uid,Sid,Key,Time,Value,UpdateTime\n'
+        '100,band,steps,1795600000,"{""steps"":9210,""calories"":410,""distance"":6200}",1795600000\n'
+        '100,band,resting_heart_rate,1795600100,"{""bpm"":61}",1795600100\n'
+        '100,band,heart_rate,1795600200,"{""bpm"":78,""avg_hr"":73,""max_hr"":112,""min_hr"":52}",1795600200\n'
+        '100,band,sleep,1795600300,"{""duration"":420,""sleep_deep_duration"":96,""sleep_light_duration"":240,""sleep_rem_duration"":84}",1795600300\n'
+        '100,band,spo2,1795600400,"{""spo2"":98}",1795600400\n'
+        '100,band,stress,1795600500,"{""stress"":35}",1795600500\n';
+
+    final miParsed = MiBandHealthParser.parseBytes(
+      Uint8List.fromList(utf8.encode(miFitnessCsv)),
+      filename: 'hlth_center_aggregated_fitness_data.csv',
+    );
+    expect(miParsed, isNotNull);
+    expect(miParsed!.payload['steps'], 9210);
+    expect(miParsed.payload['resting_bpm'], 61);
+    expect(miParsed.payload['latest_bpm'], 78);
+    expect(miParsed.payload['blood_oxygen'], 98);
+    expect(miParsed.payload['stress'], 35);
+    expect(miParsed.payload['sleep_hours'], 420);
+
+    const zeppSleepCsv = 'date,deepSleepTime,shallowSleepTime,wakeTime,REMTime\n'
+        '2026-11-24,80,220,10,60\n'
+        '2026-11-25,105,240,5,75\n';
+    final zeppParsed = MiBandHealthParser.parseBytes(
+      Uint8List.fromList(utf8.encode(zeppSleepCsv)),
+      filename: 'SLEEP.csv',
+    );
+    expect(zeppParsed, isNotNull);
+    expect(zeppParsed!.payload['sleep_minutes'], 420);
+    expect(zeppParsed.payload['recorded_at'], '2026-11-25');
   });
 }

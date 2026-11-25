@@ -119,6 +119,21 @@
         return;
     }
 
+    if ([@"getAndroidHealthEnv" isEqualToString:call.method]) {
+        result(@{@"available": @NO});
+        return;
+    }
+
+    if ([@"openAndroidApp" isEqualToString:call.method]) {
+        result(@NO);
+        return;
+    }
+
+    if ([@"readAndroidStepCounter" isEqualToString:call.method]) {
+        result(nil);
+        return;
+    }
+
     if ([@"showNotification" isEqualToString:call.method]) {
         NSDictionary *args = [call.arguments isKindOfClass:[NSDictionary class]] ? call.arguments : @{};
         NSString *title = [args[@"title"] isKindOfClass:[NSString class]] ? args[@"title"] : @"AstrChat";

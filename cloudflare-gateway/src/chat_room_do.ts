@@ -1618,6 +1618,14 @@ export class ChatRoomDO {
           const decoded = await gunzipIfNeeded(rawBytes, cenc);
           const text = new TextDecoder().decode(decoded).replace(/^\uFEFF/, "");
           rawAny = JSON.parse(text);
+        } else {
+          // Support query-parameter webhooks from MacroDroid / Tasker / Notify for Xiaomi
+          const reqUrl = new URL(request.url);
+          const qp: Record<string, string> = {};
+          for (const [k, v] of reqUrl.searchParams.entries()) {
+            if (k !== "token" && k !== "room") qp[k] = v;
+          }
+          if (Object.keys(qp).length > 0) rawAny = qp;
         }
       }
     } catch (err) {

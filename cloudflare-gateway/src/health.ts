@@ -13,6 +13,8 @@ const HEALTH_CARRY_OVER_FIELDS: (keyof HealthRecord)[] = [
   "heart_rate_min",
   "active_energy_kcal",
   "exercise_minutes",
+  "distance_m",
+  "stress",
   "blood_oxygen",
 ];
 
@@ -228,46 +230,100 @@ function extractHealthAutoExportPayload(rawBody: Record<string, unknown>): Recor
 
 const KEY_MAP: Record<string, string> = {
   steps: "steps",
+  step: "steps",
+  totalsteps: "steps",
   stepcount: "steps",
   步数: "steps",
   sleephours: "sleep_hours",
   sleepminutes: "sleep_minutes",
   sleepseconds: "sleep_seconds",
+  sleepduration: "sleep_hours",
   totalsleep: "sleep_hours",
+  totalsleeptime: "sleep_hours",
   asleep: "sleep_hours",
   asleephours: "sleep_hours",
   sleep: "sleep_hours",
   sleepanalysis: "sleep_hours",
   睡眠: "sleep_hours",
   睡眠时长: "sleep_hours",
+  总睡眠: "sleep_hours",
+  sleepdeephours: "sleep_deep_hours",
+  deepsleep: "sleep_deep_hours",
+  deepsleeptime: "sleep_deep_hours",
+  deepsleepminutes: "sleep_deep_hours",
+  深睡: "sleep_deep_hours",
+  深度睡眠: "sleep_deep_hours",
+  sleepremhours: "sleep_rem_hours",
+  remsleep: "sleep_rem_hours",
+  remsleeptime: "sleep_rem_hours",
+  remsleepminutes: "sleep_rem_hours",
+  快速眼动: "sleep_rem_hours",
+  rem睡眠: "sleep_rem_hours",
+  sleepcorehours: "sleep_core_hours",
+  lightsleep: "sleep_core_hours",
+  lightsleeptime: "sleep_core_hours",
+  lightsleepminutes: "sleep_core_hours",
+  coresleep: "sleep_core_hours",
+  浅睡: "sleep_core_hours",
+  浅度睡眠: "sleep_core_hours",
+  核心睡眠: "sleep_core_hours",
   restingbpm: "resting_bpm",
+  restinghr: "resting_bpm",
+  rhr: "resting_bpm",
   restingheartrate: "resting_bpm",
   静息心率: "resting_bpm",
   heartbpm: "heart_bpm",
+  avghr: "heart_bpm",
   heartrateavg: "heart_bpm",
   avgheartrate: "heart_bpm",
   averageheartrate: "heart_bpm",
   平均心率: "heart_bpm",
   heartratemax: "heart_rate_max",
+  maxhr: "heart_rate_max",
   maxheartrate: "heart_rate_max",
   最高心率: "heart_rate_max",
   heartratemin: "heart_rate_min",
+  minhr: "heart_rate_min",
   minheartrate: "heart_rate_min",
   最低心率: "heart_rate_min",
   latestbpm: "latest_bpm",
+  currenthr: "latest_bpm",
+  currentbpm: "latest_bpm",
+  hr: "latest_bpm",
   heartrate: "latest_bpm",
   bpm: "latest_bpm",
   心率: "latest_bpm",
+  最新心率: "latest_bpm",
   activeenergykcal: "active_energy_kcal",
   activeenergy: "active_energy_kcal",
   activeenergyburned: "active_energy_kcal",
+  activecalories: "active_energy_kcal",
+  caloriesburned: "active_energy_kcal",
   calories: "active_energy_kcal",
+  cal: "active_energy_kcal",
+  kcal: "active_energy_kcal",
+  消耗: "active_energy_kcal",
+  卡路里: "active_energy_kcal",
   活动能量: "active_energy_kcal",
   exerciseminutes: "exercise_minutes",
   appleexercisetime: "exercise_minutes",
+  workoutminutes: "exercise_minutes",
+  中高强度: "exercise_minutes",
   锻炼分钟: "exercise_minutes",
   锻炼时长: "exercise_minutes",
+  distance: "distance_m",
+  distancem: "distance_m",
+  walkdistance: "distance_m",
+  距离: "distance_m",
+  步行距离: "distance_m",
+  stress: "stress",
+  stressscore: "stress",
+  stresslevel: "stress",
+  avgstress: "stress",
+  压力: "stress",
+  压力值: "stress",
   bloodoxygen: "blood_oxygen",
+  oxygen: "blood_oxygen",
   bloodoxygensaturation: "blood_oxygen",
   oxygensaturation: "blood_oxygen",
   spo2: "blood_oxygen",
@@ -553,6 +609,13 @@ function roundTo(n: number, digits: number): number {
   return Math.round(n * factor) / factor;
 }
 
+function normalizeDurationToHours(val: number | null): number | null {
+  if (val === null) return null;
+  if (val > 300) return roundTo(val / 3600, 2);
+  if (val > 24) return roundTo(val / 60, 2);
+  return roundTo(val, 2);
+}
+
 function normalizeSleepHours(raw: {
   sleep_hours: number | null;
   sleep_minutes: number | null;
@@ -561,9 +624,7 @@ function normalizeSleepHours(raw: {
   if (raw.sleep_seconds !== null) return roundTo(raw.sleep_seconds / 3600, 2);
   if (raw.sleep_minutes !== null) return roundTo(raw.sleep_minutes / 60, 2);
   if (raw.sleep_hours !== null) {
-    if (raw.sleep_hours > 300) return roundTo(raw.sleep_hours / 3600, 2);
-    if (raw.sleep_hours > 24) return roundTo(raw.sleep_hours / 60, 2);
-    return roundTo(raw.sleep_hours, 2);
+    return normalizeDurationToHours(raw.sleep_hours);
   }
   return null;
 }
@@ -609,6 +670,8 @@ export function normalizeAndMergeHealth(
   const heart_rate_min = coerceOptionalNumber(flat.heart_rate_min);
   const active_energy_kcal = coerceOptionalNumber(flat.active_energy_kcal);
   const exercise_minutes = coerceOptionalNumber(flat.exercise_minutes);
+  const distance_m = coerceOptionalNumber(flat.distance_m);
+  const stress = coerceOptionalNumber(flat.stress);
   const blood_oxygen = coerceOptionalNumber(flat.blood_oxygen);
 
   assertRange("steps", steps, 0, 500_000);
@@ -622,18 +685,29 @@ export function normalizeAndMergeHealth(
   assertRange("heart_rate_min", heart_rate_min, 0, 300, true);
   assertRange("active_energy_kcal", active_energy_kcal, 0, 100_000);
   assertRange("exercise_minutes", exercise_minutes, 0, 1440);
+  assertRange("distance_m", distance_m, 0, 500_000);
+  assertRange("stress", stress, 0, 100);
   assertRange("blood_oxygen", blood_oxygen, 0, 100);
+
+  const normDeep = normalizeDurationToHours(sleep_deep_hours);
+  const normRem = normalizeDurationToHours(sleep_rem_hours);
+  const normCore = normalizeDurationToHours(sleep_core_hours);
+  let resolvedSleepHours = normalizeSleepHours({ sleep_hours, sleep_minutes, sleep_seconds });
+  if (resolvedSleepHours === null && (normDeep !== null || normRem !== null || normCore !== null)) {
+    const sum = (normDeep ?? 0) + (normRem ?? 0) + (normCore ?? 0);
+    if (sum > 0) resolvedSleepHours = roundTo(sum, 2);
+  }
 
   const hasAnyMetric = [
     steps,
-    sleep_hours,
-    sleep_minutes,
-    sleep_seconds,
+    resolvedSleepHours,
     resting_bpm,
     heart_bpm,
     latest_bpm,
     active_energy_kcal,
     exercise_minutes,
+    distance_m,
+    stress,
     blood_oxygen,
   ].some((v) => v !== null);
 
@@ -650,10 +724,10 @@ export function normalizeAndMergeHealth(
 
   const incoming: Partial<HealthRecord> = {
     steps: steps !== null ? Math.round(steps) : undefined,
-    sleep_hours: normalizeSleepHours({ sleep_hours, sleep_minutes, sleep_seconds }) ?? undefined,
-    sleep_deep_hours: sleep_deep_hours !== null ? roundTo(sleep_deep_hours, 2) : undefined,
-    sleep_rem_hours: sleep_rem_hours !== null ? roundTo(sleep_rem_hours, 2) : undefined,
-    sleep_core_hours: sleep_core_hours !== null ? roundTo(sleep_core_hours, 2) : undefined,
+    sleep_hours: resolvedSleepHours ?? undefined,
+    sleep_deep_hours: normDeep ?? undefined,
+    sleep_rem_hours: normRem ?? undefined,
+    sleep_core_hours: normCore ?? undefined,
     resting_bpm: resting_bpm !== null ? roundTo(resting_bpm, 1) : undefined,
     heart_bpm: heart_bpm !== null ? roundTo(heart_bpm, 1) : undefined,
     latest_bpm: latest_bpm !== null ? roundTo(latest_bpm, 1) : undefined,
@@ -661,6 +735,8 @@ export function normalizeAndMergeHealth(
     heart_rate_min: heart_rate_min !== null ? roundTo(heart_rate_min, 1) : undefined,
     active_energy_kcal: active_energy_kcal !== null ? roundTo(active_energy_kcal, 1) : undefined,
     exercise_minutes: exercise_minutes !== null ? Math.round(exercise_minutes) : undefined,
+    distance_m: distance_m !== null ? Math.round(distance_m) : undefined,
+    stress: stress !== null ? Math.round(stress) : undefined,
     blood_oxygen: spo2Val ?? undefined,
   };
 

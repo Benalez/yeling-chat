@@ -13,6 +13,7 @@ import '../widgets/proactive_test_sheet.dart';
 import '../widgets/quick_actions_sheet.dart';
 import '../widgets/theme_customization_card.dart';
 import '../widgets/yeling_avatar.dart';
+import 'health_sync_screen.dart';
 import 'pairing_screen.dart';
 
 class SettingsScreen extends StatefulWidget {
@@ -962,21 +963,23 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 const SizedBox(height: 14),
               ],
 
-              // 8. Apple Watch Health Webhook & Local Cache
+              // 8. Wearable Health Sync (Xiaomi Band Android / Apple Watch iOS) & Local Cache
               Card(
                 child: Padding(
                   padding: const EdgeInsets.all(14),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      const Text('Apple Watch 健康同步 & 缓存', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+                      const Text('小米手环 / Apple Watch 健康同步 & 缓存', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
                       const SizedBox(height: 6),
                       if (_latestHealth != null)
                         Text(
                           '最近同步 (${_latestHealth!['recorded_at'] ?? ''})：'
                           '步数 ${_latestHealth!['steps'] ?? '-'} · '
-                          '静息心率 ${_latestHealth!['resting_bpm'] ?? '-'} · '
-                          '睡眠 ${_latestHealth!['sleep_hours'] ?? '-'}h',
+                          '心率 ${_latestHealth!['latest_bpm'] ?? _latestHealth!['resting_bpm'] ?? '-'} · '
+                          '睡眠 ${_latestHealth!['sleep_hours'] ?? '-'}h'
+                          '${_latestHealth!['blood_oxygen'] != null ? ' · 血氧 ${_latestHealth!['blood_oxygen']}%' : ''}'
+                          '${_latestHealth!['stress'] != null ? ' · 压力 ${_latestHealth!['stress']}' : ''}',
                           style: TextStyle(
                             fontSize: 12.5,
                             color: Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.78),
@@ -984,13 +987,36 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         )
                       else
                         Text(
-                          '支持 iOS 快捷指令或 Health Export 直推健康数据到云网关，再自动同步给家里 AstrBot 插件。',
+                          '支持 Android 小米手环（小米运动健康 CSV/ZIP 导入、Notify/MacroDroid/Health Connect 实时推送、手机计步）及 iOS Apple Watch 自动同步。',
                           style: TextStyle(
                             fontSize: 12.5,
                             color: Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.7),
                           ),
                         ),
                       const SizedBox(height: 10),
+                      SizedBox(
+                        width: double.infinity,
+                        child: FilledButton.tonalIcon(
+                          onPressed: () async {
+                            await Navigator.of(context).push(
+                              MaterialPageRoute(
+                                builder: (_) => HealthSyncScreen(
+                                  profile: active,
+                                  gateway: widget.gateway,
+                                  initialHealth: _latestHealth,
+                                ),
+                              ),
+                            );
+                            final refreshed = await widget.gateway.fetchLatestHealth();
+                            if (mounted) {
+                              setState(() => _latestHealth = refreshed);
+                            }
+                          },
+                          icon: const Icon(Icons.watch_rounded, size: 18),
+                          label: const Text('小米手环 / Apple Watch 接入与导入中心'),
+                        ),
+                      ),
+                      const SizedBox(height: 8),
                       Row(
                         children: [
                           Expanded(

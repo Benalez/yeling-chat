@@ -47,10 +47,16 @@ AUTH_FAIL_BLOCK_SECONDS = 120.0
 HEALTH_CARRY_OVER_FIELDS = (
     "steps",
     "sleep_hours",
+    "sleep_deep_hours",
+    "sleep_rem_hours",
+    "sleep_core_hours",
     "resting_bpm",
     "heart_bpm",
     "latest_bpm",
     "active_energy_kcal",
+    "exercise_minutes",
+    "distance_m",
+    "stress",
     "blood_oxygen",
 )
 
@@ -101,6 +107,9 @@ class HealthReportRequest(BaseModel):
     heart_bpm: float | None = Field(default=None, gt=0, le=300)
     latest_bpm: float | None = Field(default=None, gt=0, le=300)
     active_energy_kcal: float | None = Field(default=None, ge=0, le=100000)
+    exercise_minutes: float | None = Field(default=None, ge=0, le=1440)
+    distance_m: float | None = Field(default=None, ge=0, le=500000)
+    stress: float | None = Field(default=None, ge=0, le=100)
     blood_oxygen: float | None = Field(default=None, ge=0, le=100)
     source: str = "ios_shortcut"
 
@@ -113,6 +122,9 @@ class HealthReportRequest(BaseModel):
         "heart_bpm",
         "latest_bpm",
         "active_energy_kcal",
+        "exercise_minutes",
+        "distance_m",
+        "stress",
         "blood_oxygen",
         mode="before",
     )
@@ -488,34 +500,65 @@ def _extract_generic_health_payload(raw_any: Any) -> dict[str, Any]:
     date_keys = {"recordedat", "exportedat", "generatedat", "date", "timestamp", "time", "day", "daykey", "updatedat"}
     key_map = {
         "steps": "steps",
+        "step": "steps",
+        "totalsteps": "steps",
         "stepcount": "steps",
         "步数": "steps",
         "sleephours": "sleep_hours",
         "sleepminutes": "sleep_minutes",
         "sleepseconds": "sleep_seconds",
+        "sleepduration": "sleep_hours",
         "totalsleep": "sleep_hours",
+        "totalsleeptime": "sleep_hours",
         "asleep": "sleep_hours",
         "asleephours": "sleep_hours",
         "sleep": "sleep_hours",
         "sleepanalysis": "sleep_hours",
         "睡眠": "sleep_hours",
         "睡眠时长": "sleep_hours",
+        "总睡眠": "sleep_hours",
         "restingbpm": "resting_bpm",
+        "restinghr": "resting_bpm",
+        "rhr": "resting_bpm",
         "restingheartrate": "resting_bpm",
         "静息心率": "resting_bpm",
         "heartbpm": "heart_bpm",
+        "avghr": "heart_bpm",
         "heartrateavg": "heart_bpm",
         "avgheartrate": "heart_bpm",
         "latestbpm": "latest_bpm",
+        "currenthr": "latest_bpm",
+        "hr": "latest_bpm",
         "heartrate": "latest_bpm",
         "bpm": "latest_bpm",
         "心率": "latest_bpm",
         "activeenergykcal": "active_energy_kcal",
         "activeenergy": "active_energy_kcal",
         "activeenergyburned": "active_energy_kcal",
+        "activecalories": "active_energy_kcal",
         "calories": "active_energy_kcal",
+        "cal": "active_energy_kcal",
+        "kcal": "active_energy_kcal",
+        "消耗": "active_energy_kcal",
+        "卡路里": "active_energy_kcal",
         "活动能量": "active_energy_kcal",
+        "exerciseminutes": "exercise_minutes",
+        "appleexercisetime": "exercise_minutes",
+        "workoutminutes": "exercise_minutes",
+        "锻炼时长": "exercise_minutes",
+        "锻炼分钟": "exercise_minutes",
+        "distance": "distance_m",
+        "distancem": "distance_m",
+        "walkdistance": "distance_m",
+        "步行距离": "distance_m",
+        "距离": "distance_m",
+        "stress": "stress",
+        "stressscore": "stress",
+        "stresslevel": "stress",
+        "压力": "stress",
+        "压力值": "stress",
         "bloodoxygen": "blood_oxygen",
+        "oxygen": "blood_oxygen",
         "bloodoxygensaturation": "blood_oxygen",
         "oxygensaturation": "blood_oxygen",
         "spo2": "blood_oxygen",
@@ -873,6 +916,10 @@ def create_app(
                         raw_any = json.loads(raw_bytes.decode("utf-8-sig"))
                     except Exception as exc:  # noqa: BLE001
                         raise HTTPException(status_code=400, detail=f"Invalid JSON payload: {exc}") from exc
+                else:
+                    qp = {k: v for k, v in request.query_params.items() if k not in {"token", "room"}}
+                    if qp:
+                        raw_any = qp
         except ClientDisconnect:
             logger.warning("Health webhook client disconnected early (declared len=%r)", clen)
             raise HTTPException(status_code=499, detail="Client disconnected while uploading body")
@@ -902,6 +949,9 @@ def create_app(
                 "heart_bpm",
                 "latest_bpm",
                 "active_energy_kcal",
+                "exercise_minutes",
+                "distance_m",
+                "stress",
                 "blood_oxygen",
             )
         ):
@@ -929,6 +979,11 @@ def create_app(
             "active_energy_kcal": round(payload.active_energy_kcal, 1)
             if payload.active_energy_kcal is not None
             else None,
+            "exercise_minutes": int(round(payload.exercise_minutes))
+            if payload.exercise_minutes is not None
+            else None,
+            "distance_m": int(round(payload.distance_m)) if payload.distance_m is not None else None,
+            "stress": int(round(payload.stress)) if payload.stress is not None else None,
             "blood_oxygen": spo2_val,
         }
 
