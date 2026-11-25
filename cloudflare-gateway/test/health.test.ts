@@ -97,4 +97,63 @@ describe("health normalization & merging", () => {
     const plain = await gunzipIfNeeded(gzBytes, "gzip");
     expect(new TextDecoder().decode(plain)).toBe(text);
   });
+
+  it("parses Apple Watch ExportBundle days, sleepStages (excluding awake), heartRateAvg, and samples", () => {
+    const res = normalizeAndMergeHealth(
+      {
+        days: [
+          {
+            dayKey: "2026-11-24",
+            steps: 10157.97,
+            restingHeartRate: 70,
+            heartRateAvg: 77.87,
+            activeEnergyKcal: 592.91,
+            sleepStages: [{ stage: "core", seconds: 10800 }],
+          },
+          {
+            dayKey: "2026-11-25",
+            dayStart: "2026-11-24T16:00:00.000Z",
+            steps: 8603,
+            restingHeartRate: 69,
+            heartRateAvg: 72.9286,
+            heartRateMax: 105,
+            heartRateMin: 47,
+            activeEnergyKcal: 409.579,
+            exerciseMinutes: 24,
+            sleepStages: [
+              { stage: "awake", seconds: 330.69 },
+              { stage: "core", seconds: 10943.3 },
+              { stage: "deep", seconds: 4419.5 },
+              { stage: "rem", seconds: 4178.87 },
+            ],
+          },
+        ],
+        exportedAt: "2026-11-25T13:59:05Z",
+        samples: [
+          { metric: "heartRate", value: 78, endDate: "2026-11-25T10:01:00Z" },
+          { metric: "bloodOxygen", value: 0.99, endDate: "2026-11-25T13:30:00Z" },
+        ],
+      },
+      null
+    );
+    expect(res.isTestPing).toBe(false);
+    expect(res.health).toMatchObject({
+      date: "2026-11-25",
+      recorded_at: "2026-11-25T21:59:05+08:00",
+      source: "apple_watch_export",
+      steps: 8603,
+      resting_bpm: 69,
+      heart_bpm: 72.9,
+      latest_bpm: 78,
+      heart_rate_max: 105,
+      heart_rate_min: 47,
+      active_energy_kcal: 409.6,
+      exercise_minutes: 24,
+      sleep_hours: 5.43,
+      sleep_core_hours: 3.04,
+      sleep_deep_hours: 1.23,
+      sleep_rem_hours: 1.16,
+      blood_oxygen: 99,
+    });
+  });
 });

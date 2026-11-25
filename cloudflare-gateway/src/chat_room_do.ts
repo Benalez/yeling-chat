@@ -1097,7 +1097,21 @@ export class ChatRoomDO {
       return this.handleHealthPost(request);
     }
     if (path === "/api/v1/health/report" && method === "GET") {
-      return jsonResponse({ ok: true, health: this.getLatestHealth() });
+      const includeDebug = url.searchParams.get("debug") === "1";
+      let debugInfo: unknown = undefined;
+      if (includeDebug) {
+        const rawDebug = this.getKv("last_health_debug");
+        try {
+          debugInfo = rawDebug ? JSON.parse(rawDebug) : null;
+        } catch {
+          debugInfo = null;
+        }
+      }
+      return jsonResponse({
+        ok: true,
+        health: this.getLatestHealth(),
+        ...(includeDebug ? { debug: debugInfo } : {}),
+      });
     }
 
     return jsonResponse({ detail: "Not Found" }, 404);
@@ -1610,12 +1624,63 @@ export class ChatRoomDO {
       return jsonResponse({ detail: `Invalid health payload: ${String(err)}` }, 400);
     }
 
+    let rawPreview = "";
+    let topKeys: string[] = [];
+    let sampleMetrics: string[] = [];
+    try {
+      if (rawAny && typeof rawAny === "object" && !Array.isArray(rawAny)) {
+        const rec = rawAny as Record<string, unknown>;
+        topKeys = Object.keys(rec).slice(0, 20);
+        if (Array.isArray(rec.samples)) {
+          const uniq = new Set<string>();
+          for (const s of rec.samples) {
+            if (s && typeof s === "object") {
+              const sr = s as Record<string, unknown>;
+              const m = String(sr.metric ?? sr.type ?? sr.name ?? "").trim();
+              if (m) uniq.add(m);
+            }
+            if (uniq.size >= 30) break;
+          }
+          sampleMetrics = Array.from(uniq);
+        }
+      }
+      rawPreview = JSON.stringify(rawAny).slice(0, 2500);
+    } catch {
+      rawPreview = String(rawAny).slice(0, 2500);
+    }
+
     let result: { isTestPing: boolean; health: HealthRecord | null };
     try {
       result = normalizeAndMergeHealth(rawAny, this.getLatestHealth());
     } catch (err) {
+      this.setKv(
+        "last_health_debug",
+        JSON.stringify({
+          at: new Date().toISOString(),
+          ct: ctype,
+          ce: cenc,
+          topKeys,
+          sampleMetrics,
+          err: String(err),
+          raw: rawPreview,
+        })
+      );
       return jsonResponse({ detail: String(err) }, 422);
     }
+
+    this.setKv(
+      "last_health_debug",
+      JSON.stringify({
+        at: new Date().toISOString(),
+        ct: ctype,
+        ce: cenc,
+        topKeys,
+        sampleMetrics,
+        isTestPing: result.isTestPing,
+        parsed: result.health,
+        raw: rawPreview,
+      })
+    );
 
     if (result.isTestPing || !result.health) {
       return jsonResponse({ ok: true, health: null, test_ping: true });

@@ -3,10 +3,16 @@ import type { HealthRecord } from "./types";
 const HEALTH_CARRY_OVER_FIELDS: (keyof HealthRecord)[] = [
   "steps",
   "sleep_hours",
+  "sleep_deep_hours",
+  "sleep_rem_hours",
+  "sleep_core_hours",
   "resting_bpm",
   "heart_bpm",
   "latest_bpm",
+  "heart_rate_max",
+  "heart_rate_min",
   "active_energy_kcal",
+  "exercise_minutes",
   "blood_oxygen",
 ];
 
@@ -70,6 +76,13 @@ export function parseRecordedAt(raw: unknown): { iso: string; dateStr: string } 
     const [, y, mo, d, h, mi, s = "00", tzRaw] = isoWithTz;
     let tz = tzRaw.toUpperCase();
     if (tz === "Z") {
+      // Convert UTC Z timestamps (e.g. Apple HealthKit ExportBundle) into UTC+8 local time
+      // so calendar dates (especially 00:00-08:00 Beijing time) and display times stay accurate.
+      const utcMs = Date.parse(`${y}-${pad2(Number(mo))}-${pad2(Number(d))}T${pad2(Number(h))}:${pad2(Number(mi))}:${pad2(Number(s))}Z`);
+      if (!Number.isNaN(utcMs)) {
+        const localIso = formatOffsetIso(new Date(utcMs));
+        return { iso: localIso, dateStr: localIso.slice(0, 10) };
+      }
       tz = "+00:00";
     } else if (/^[+-]\d{4}$/.test(tz)) {
       tz = `${tz.slice(0, 3)}:${tz.slice(3)}`;
@@ -231,6 +244,16 @@ const KEY_MAP: Record<string, string> = {
   restingheartrate: "resting_bpm",
   静息心率: "resting_bpm",
   heartbpm: "heart_bpm",
+  heartrateavg: "heart_bpm",
+  avgheartrate: "heart_bpm",
+  averageheartrate: "heart_bpm",
+  平均心率: "heart_bpm",
+  heartratemax: "heart_rate_max",
+  maxheartrate: "heart_rate_max",
+  最高心率: "heart_rate_max",
+  heartratemin: "heart_rate_min",
+  minheartrate: "heart_rate_min",
+  最低心率: "heart_rate_min",
   latestbpm: "latest_bpm",
   heartrate: "latest_bpm",
   bpm: "latest_bpm",
@@ -240,6 +263,10 @@ const KEY_MAP: Record<string, string> = {
   activeenergyburned: "active_energy_kcal",
   calories: "active_energy_kcal",
   活动能量: "active_energy_kcal",
+  exerciseminutes: "exercise_minutes",
+  appleexercisetime: "exercise_minutes",
+  锻炼分钟: "exercise_minutes",
+  锻炼时长: "exercise_minutes",
   bloodoxygen: "blood_oxygen",
   bloodoxygensaturation: "blood_oxygen",
   oxygensaturation: "blood_oxygen",
@@ -248,14 +275,145 @@ const KEY_MAP: Record<string, string> = {
   血氧饱和度: "blood_oxygen",
 };
 
-const DATE_KEYS = new Set(["recordedat", "date", "timestamp", "time", "day", "updatedat"]);
+const DATE_KEYS = new Set([
+  "recordedat",
+  "exportedat",
+  "generatedat",
+  "date",
+  "timestamp",
+  "time",
+  "day",
+  "daykey",
+  "updatedat",
+]);
+
+function daySortKey(item: Record<string, unknown>): string {
+  return String(item.dayKey ?? item.date ?? item.dayStart ?? item.recorded_at ?? "");
+}
+
+function parseSleepStagesArray(rawStages: unknown): {
+  sleep_seconds?: number;
+  sleep_deep_hours?: number;
+  sleep_rem_hours?: number;
+  sleep_core_hours?: number;
+} {
+  if (!Array.isArray(rawStages) || rawStages.length === 0) return {};
+  let totalAsleepSec = 0;
+  let deepSec = 0;
+  let remSec = 0;
+  let coreSec = 0;
+  let foundAsleep = false;
+
+  for (const item of rawStages) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const rec = item as Record<string, unknown>;
+    const stage = String(rec.stage ?? rec.type ?? rec.value ?? "")
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9_]/g, "");
+    if (stage === "awake" || stage === "inbed" || stage === "in_bed") continue;
+
+    let sec = coerceOptionalNumber(rec.seconds ?? rec.durationSeconds ?? rec.duration);
+    if (sec === null) {
+      const mins = coerceOptionalNumber(rec.minutes);
+      if (mins !== null) sec = mins * 60;
+    }
+    if (sec === null) {
+      const hrs = coerceOptionalNumber(rec.hours);
+      if (hrs !== null) sec = hrs * 3600;
+    }
+    if (sec === null || sec <= 0) continue;
+
+    totalAsleepSec += sec;
+    foundAsleep = true;
+    if (stage.includes("deep")) deepSec += sec;
+    else if (stage.includes("rem")) remSec += sec;
+    else if (stage.includes("core") || stage.includes("light")) coreSec += sec;
+  }
+
+  if (!foundAsleep) return {};
+  return {
+    sleep_seconds: totalAsleepSec,
+    ...(deepSec > 0 ? { sleep_deep_hours: roundTo(deepSec / 3600, 2) } : {}),
+    ...(remSec > 0 ? { sleep_rem_hours: roundTo(remSec / 3600, 2) } : {}),
+    ...(coreSec > 0 ? { sleep_core_hours: roundTo(coreSec / 3600, 2) } : {}),
+  };
+}
+
+function extractLatestMetricsFromSamples(
+  rawSamples: unknown,
+  targetDayKey: string
+): { latest_bpm?: number; blood_oxygen?: number; resting_bpm?: number; recorded_at?: string } {
+  if (!Array.isArray(rawSamples) || rawSamples.length === 0) return {};
+  const out: { latest_bpm?: number; blood_oxygen?: number; resting_bpm?: number; recorded_at?: string } = {};
+  let latestHrTs = "";
+  let latestO2Ts = "";
+  let latestRestTs = "";
+  let newestSampleTs = "";
+
+  for (const item of rawSamples) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const rec = item as Record<string, unknown>;
+    const metric = String(rec.metric ?? rec.type ?? rec.name ?? rec.identifier ?? "")
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9]/g, "");
+    const rawVal = rec.value ?? rec.qty ?? rec.avg ?? rec.Avg;
+    const rawTs = String(rec.endDate ?? rec.end ?? rec.date ?? rec.timestamp ?? rec.startDate ?? rec.start ?? "").trim();
+
+    let isoTs = "";
+    if (rawTs) {
+      const parsedTs = parseRecordedAt(rawTs);
+      isoTs = parsedTs.iso;
+      if (!targetDayKey || parsedTs.dateStr === targetDayKey) {
+        if (!newestSampleTs || isoTs >= newestSampleTs) {
+          newestSampleTs = isoTs;
+        }
+      }
+    }
+
+    let numVal: number | null = null;
+    try {
+      numVal = coerceOptionalNumber(rawVal);
+    } catch {
+      numVal = null;
+    }
+    if (numVal === null) continue;
+
+    if (metric.includes("restingheartrate") || metric === "restingbpm") {
+      if (!latestRestTs || isoTs >= latestRestTs) {
+        latestRestTs = isoTs;
+        out.resting_bpm = numVal;
+      }
+    } else if (metric === "heartrate" || metric.endsWith("heartrate") || metric === "bpm") {
+      if (!latestHrTs || isoTs >= latestHrTs) {
+        latestHrTs = isoTs;
+        out.latest_bpm = numVal;
+      }
+    } else if (
+      metric.includes("bloodoxygen") ||
+      metric.includes("oxygensaturation") ||
+      metric === "spo2"
+    ) {
+      if (!latestO2Ts || isoTs >= latestO2Ts) {
+        latestO2Ts = isoTs;
+        out.blood_oxygen = numVal;
+      }
+    }
+  }
+
+  if (newestSampleTs) {
+    out.recorded_at = newestSampleTs;
+  }
+  return out;
+}
 
 export function extractGenericHealthPayload(rawAny: unknown): Record<string, unknown> {
   let target = rawAny;
   if (Array.isArray(target)) {
     const dicts = target.filter((i): i is Record<string, unknown> => Boolean(i && typeof i === "object" && !Array.isArray(i)));
     if (dicts.length === 0) return {};
-    dicts.sort((a, b) => String(a.date ?? a.recorded_at ?? "").localeCompare(String(b.date ?? b.recorded_at ?? "")));
+    dicts.sort((a, b) => daySortKey(a).localeCompare(daySortKey(b)));
     target = dicts[dicts.length - 1];
   }
 
@@ -270,6 +428,9 @@ export function extractGenericHealthPayload(rawAny: unknown): Record<string, unk
   }
 
   let candidate: Record<string, unknown> = { ...obj };
+  let isExportBundle = false;
+  let bundleDayKey = "";
+
   for (const wrapperKey of ["payload", "summary", "metrics", "health"]) {
     const nested = candidate[wrapperKey];
     if (nested && typeof nested === "object" && !Array.isArray(nested)) {
@@ -283,8 +444,16 @@ export function extractGenericHealthPayload(rawAny: unknown): Record<string, unk
     if (Array.isArray(seq)) {
       const dicts = seq.filter((i): i is Record<string, unknown> => Boolean(i && typeof i === "object" && !Array.isArray(i)));
       if (dicts.length > 0) {
-        dicts.sort((a, b) => String(a.date ?? a.recorded_at ?? "").localeCompare(String(b.date ?? b.recorded_at ?? "")));
-        candidate = { ...candidate, ...dicts[dicts.length - 1] };
+        dicts.sort((a, b) => daySortKey(a).localeCompare(daySortKey(b)));
+        const latestItem = dicts[dicts.length - 1];
+        if (
+          listKey === "days" &&
+          ("dayKey" in latestItem || "sleepStages" in latestItem || "heartRateAvg" in latestItem)
+        ) {
+          isExportBundle = true;
+          bundleDayKey = String(latestItem.dayKey ?? "").trim();
+        }
+        candidate = { ...candidate, ...latestItem };
       }
     }
   }
@@ -298,12 +467,52 @@ export function extractGenericHealthPayload(rawAny: unknown): Record<string, unk
   const normKey = (k: string) => k.trim().toLowerCase().replace(/[^a-z0-9\u4e00-\u9fff]/g, "");
   const flat: Record<string, unknown> = {};
 
+  if (isExportBundle && !(typeof candidate.source === "string" && candidate.source.trim())) {
+    flat.source = "apple_watch_export";
+  }
+
+  // Parse ExportBundle sleepStages (excludes awake / inBed)
+  if (Array.isArray(candidate.sleepStages)) {
+    const sleepInfo = parseSleepStagesArray(candidate.sleepStages);
+    if (sleepInfo.sleep_seconds !== undefined) flat.sleep_seconds = sleepInfo.sleep_seconds;
+    if (sleepInfo.sleep_deep_hours !== undefined) flat.sleep_deep_hours = sleepInfo.sleep_deep_hours;
+    if (sleepInfo.sleep_rem_hours !== undefined) flat.sleep_rem_hours = sleepInfo.sleep_rem_hours;
+    if (sleepInfo.sleep_core_hours !== undefined) flat.sleep_core_hours = sleepInfo.sleep_core_hours;
+  }
+
+  // Extract latest heartRate / bloodOxygen / timestamp from ExportBundle samples array if present
+  if (Array.isArray(obj.samples)) {
+    const sampleMetrics = extractLatestMetricsFromSamples(obj.samples, bundleDayKey);
+    if (sampleMetrics.latest_bpm !== undefined) flat.latest_bpm = sampleMetrics.latest_bpm;
+    if (sampleMetrics.blood_oxygen !== undefined) flat.blood_oxygen = sampleMetrics.blood_oxygen;
+    if (sampleMetrics.resting_bpm !== undefined && candidate.restingHeartRate === undefined) {
+      flat.resting_bpm = sampleMetrics.resting_bpm;
+    }
+    if (sampleMetrics.recorded_at) {
+      flat.recorded_at = sampleMetrics.recorded_at;
+    }
+  }
+  // Prefer top-level exportedAt / generatedAt when it falls on the same latest day
+  const exportedRaw = String(obj.exportedAt ?? obj.generatedAt ?? "").trim();
+  if (exportedRaw) {
+    const expParsed = parseRecordedAt(exportedRaw);
+    if (!bundleDayKey || expParsed.dateStr === bundleDayKey) {
+      flat.recorded_at = expParsed.iso;
+    }
+  }
+
   for (const [k, v] of Object.entries(candidate)) {
     const nk = normKey(k);
     if (k === "source" && typeof v === "string" && v.trim()) {
       flat.source = v.trim();
     } else if (DATE_KEYS.has(nk) && typeof v === "string" && v.trim() && !("recorded_at" in flat)) {
-      flat.recorded_at = v.trim();
+      const trimmedDate = v.trim();
+      if (nk === "daykey" && /^\d{4}-\d{2}-\d{2}$/.test(trimmedDate)) {
+        const todayIso = formatOffsetIso(new Date());
+        flat.recorded_at = trimmedDate === todayIso.slice(0, 10) ? todayIso : `${trimmedDate}T23:59:59+08:00`;
+      } else {
+        flat.recorded_at = trimmedDate;
+      }
     } else if (nk in KEY_MAP) {
       const targetKey = KEY_MAP[nk];
       let val: unknown = v;
@@ -331,6 +540,10 @@ export function extractGenericHealthPayload(rawAny: unknown): Record<string, unk
         flat[targetKey] = val;
       }
     }
+  }
+
+  if (flat.latest_bpm === undefined && flat.heart_bpm !== undefined) {
+    flat.latest_bpm = flat.heart_bpm;
   }
   return flat;
 }
@@ -386,10 +599,16 @@ export function normalizeAndMergeHealth(
   const sleep_hours = coerceOptionalNumber(flat.sleep_hours);
   const sleep_minutes = coerceOptionalNumber(flat.sleep_minutes);
   const sleep_seconds = coerceOptionalNumber(flat.sleep_seconds);
+  const sleep_deep_hours = coerceOptionalNumber(flat.sleep_deep_hours);
+  const sleep_rem_hours = coerceOptionalNumber(flat.sleep_rem_hours);
+  const sleep_core_hours = coerceOptionalNumber(flat.sleep_core_hours);
   const resting_bpm = coerceOptionalNumber(flat.resting_bpm);
   const heart_bpm = coerceOptionalNumber(flat.heart_bpm);
   const latest_bpm = coerceOptionalNumber(flat.latest_bpm);
+  const heart_rate_max = coerceOptionalNumber(flat.heart_rate_max);
+  const heart_rate_min = coerceOptionalNumber(flat.heart_rate_min);
   const active_energy_kcal = coerceOptionalNumber(flat.active_energy_kcal);
+  const exercise_minutes = coerceOptionalNumber(flat.exercise_minutes);
   const blood_oxygen = coerceOptionalNumber(flat.blood_oxygen);
 
   assertRange("steps", steps, 0, 500_000);
@@ -399,7 +618,10 @@ export function normalizeAndMergeHealth(
   assertRange("resting_bpm", resting_bpm, 0, 300, true);
   assertRange("heart_bpm", heart_bpm, 0, 300, true);
   assertRange("latest_bpm", latest_bpm, 0, 300, true);
+  assertRange("heart_rate_max", heart_rate_max, 0, 300, true);
+  assertRange("heart_rate_min", heart_rate_min, 0, 300, true);
   assertRange("active_energy_kcal", active_energy_kcal, 0, 100_000);
+  assertRange("exercise_minutes", exercise_minutes, 0, 1440);
   assertRange("blood_oxygen", blood_oxygen, 0, 100);
 
   const hasAnyMetric = [
@@ -411,6 +633,7 @@ export function normalizeAndMergeHealth(
     heart_bpm,
     latest_bpm,
     active_energy_kcal,
+    exercise_minutes,
     blood_oxygen,
   ].some((v) => v !== null);
 
@@ -428,10 +651,16 @@ export function normalizeAndMergeHealth(
   const incoming: Partial<HealthRecord> = {
     steps: steps !== null ? Math.round(steps) : undefined,
     sleep_hours: normalizeSleepHours({ sleep_hours, sleep_minutes, sleep_seconds }) ?? undefined,
+    sleep_deep_hours: sleep_deep_hours !== null ? roundTo(sleep_deep_hours, 2) : undefined,
+    sleep_rem_hours: sleep_rem_hours !== null ? roundTo(sleep_rem_hours, 2) : undefined,
+    sleep_core_hours: sleep_core_hours !== null ? roundTo(sleep_core_hours, 2) : undefined,
     resting_bpm: resting_bpm !== null ? roundTo(resting_bpm, 1) : undefined,
     heart_bpm: heart_bpm !== null ? roundTo(heart_bpm, 1) : undefined,
     latest_bpm: latest_bpm !== null ? roundTo(latest_bpm, 1) : undefined,
+    heart_rate_max: heart_rate_max !== null ? roundTo(heart_rate_max, 1) : undefined,
+    heart_rate_min: heart_rate_min !== null ? roundTo(heart_rate_min, 1) : undefined,
     active_energy_kcal: active_energy_kcal !== null ? roundTo(active_energy_kcal, 1) : undefined,
+    exercise_minutes: exercise_minutes !== null ? Math.round(exercise_minutes) : undefined,
     blood_oxygen: spo2Val ?? undefined,
   };
 

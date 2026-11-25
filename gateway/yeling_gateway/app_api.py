@@ -446,8 +446,23 @@ def _extract_generic_health_payload(raw_any: Any) -> dict[str, Any]:
         if isinstance(seq, list):
             dicts = [item for item in seq if isinstance(item, dict)]
             if dicts:
-                dicts.sort(key=lambda item: str(item.get("date") or item.get("recorded_at") or ""))
-                candidate = {**candidate, **dicts[-1]}
+                dicts.sort(
+                    key=lambda item: str(
+                        item.get("dayKey")
+                        or item.get("date")
+                        or item.get("dayStart")
+                        or item.get("recorded_at")
+                        or ""
+                    )
+                )
+                latest_item = dicts[-1]
+                if list_key == "days" and (
+                    "dayKey" in latest_item
+                    or "sleepStages" in latest_item
+                    or "heartRateAvg" in latest_item
+                ):
+                    candidate.setdefault("source", "apple_watch_export")
+                candidate = {**candidate, **latest_item}
 
     if isinstance(candidate.get("metrics"), list):
         return _extract_health_auto_export_payload({"data": {"metrics": candidate["metrics"]}, **{k: v for k, v in candidate.items() if k != "metrics"}})
@@ -456,7 +471,21 @@ def _extract_generic_health_payload(raw_any: Any) -> dict[str, Any]:
         return re.sub(r"[^a-z0-9\u4e00-\u9fff]", "", k.strip().lower())
 
     flat: dict[str, Any] = {}
-    date_keys = {"recordedat", "date", "timestamp", "time", "day", "updatedat"}
+    if isinstance(candidate.get("sleepStages"), list):
+        total_asleep_sec = 0.0
+        for st in candidate["sleepStages"]:
+            if not isinstance(st, dict):
+                continue
+            stage_name = re.sub(r"[^a-z0-9_]", "", str(st.get("stage") or st.get("type") or "").strip().lower())
+            if stage_name in {"awake", "inbed", "in_bed"}:
+                continue
+            sec = _coerce_optional_number(st.get("seconds") or st.get("durationSeconds") or st.get("duration"))
+            if sec is not None and sec > 0:
+                total_asleep_sec += sec
+        if total_asleep_sec > 0:
+            flat["sleep_seconds"] = total_asleep_sec
+
+    date_keys = {"recordedat", "exportedat", "generatedat", "date", "timestamp", "time", "day", "daykey", "updatedat"}
     key_map = {
         "steps": "steps",
         "stepcount": "steps",
@@ -475,6 +504,8 @@ def _extract_generic_health_payload(raw_any: Any) -> dict[str, Any]:
         "restingheartrate": "resting_bpm",
         "静息心率": "resting_bpm",
         "heartbpm": "heart_bpm",
+        "heartrateavg": "heart_bpm",
+        "avgheartrate": "heart_bpm",
         "latestbpm": "latest_bpm",
         "heartrate": "latest_bpm",
         "bpm": "latest_bpm",
@@ -520,6 +551,8 @@ def _extract_generic_health_payload(raw_any: Any) -> dict[str, Any]:
                 val = v
             if val is not None and target not in flat:
                 flat[target] = val
+    if "latest_bpm" not in flat and "heart_bpm" in flat:
+        flat["latest_bpm"] = flat["heart_bpm"]
     return flat
 
 

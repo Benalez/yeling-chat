@@ -110,10 +110,16 @@ export interface HealthRecord {
   source: string;
   steps?: number;
   sleep_hours?: number;
+  sleep_deep_hours?: number;
+  sleep_rem_hours?: number;
+  sleep_core_hours?: number;
   resting_bpm?: number;
   heart_bpm?: number;
   latest_bpm?: number;
+  heart_rate_max?: number;
+  heart_rate_min?: number;
   active_energy_kcal?: number;
+  exercise_minutes?: number;
   blood_oxygen?: number;
 }
 
