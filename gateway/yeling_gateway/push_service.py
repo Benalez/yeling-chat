@@ -4,12 +4,25 @@ from __future__ import annotations
 
 import logging
 from typing import Any
+from urllib.parse import urlparse
 
 import httpx
 
 from .config import PushConfig
 
 logger = logging.getLogger("yeling_gateway.push")
+
+
+def normalize_bark_url(raw: str) -> str:
+    trimmed = raw.strip()
+    if not trimmed:
+        return ""
+    parsed = urlparse(trimmed)
+    if parsed.scheme and parsed.netloc:
+        segments = [seg for seg in parsed.path.split("/") if seg]
+        if (parsed.hostname or "").lower() == "api.day.app" and len(segments) > 1:
+            return f"{parsed.scheme}://{parsed.netloc}/{segments[0]}"
+    return trimmed.rstrip("/")
 
 
 def format_notification_body(
@@ -51,13 +64,14 @@ class OfflinePushService:
 
     async def notify(self, *, title: str, body: str) -> dict[str, Any]:
         results: dict[str, Any] = {}
-        bark_base = self.config.bark_url.strip().rstrip("/")
+        bark_base = normalize_bark_url(self.config.bark_url)
         if bark_base:
             payload: dict[str, Any] = {
                 "title": title,
                 "body": body,
                 "group": self.config.bark_group or "astrchat",
                 "sound": self.config.bark_sound or "minuet",
+                "level": "timeSensitive",
                 "isArchive": 1,
             }
             if self.config.app_url_scheme.strip():

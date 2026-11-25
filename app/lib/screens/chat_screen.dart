@@ -195,7 +195,10 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     if (state == AppLifecycleState.resumed) {
       widget.gateway.setAppForeground(true);
     } else if (shouldReportBackgroundLifecycle(state, isDesktop: _isDesktop)) {
-      widget.gateway.setAppForeground(false);
+      widget.gateway.setAppForeground(
+        false,
+        isInactiveOnly: state == AppLifecycleState.inactive,
+      );
     }
   }
 
@@ -754,12 +757,15 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     }
     final wsOk = widget.gateway.wsConnected;
     final obOk = widget.gateway.onebotConnected;
+    final resuming = widget.gateway.isResuming;
     final dotColor = (wsOk && obOk)
         ? Colors.greenAccent.shade400
-        : (wsOk ? Colors.amberAccent : Colors.redAccent);
+        : ((wsOk || resuming) ? Colors.amberAccent : Colors.redAccent);
     final label = (wsOk && obOk)
         ? '在线'
-        : (wsOk ? '网关已连 · 等待家里后端' : '正在连接网关…');
+        : (wsOk
+            ? '网关已连 · 等待家里后端'
+            : (resuming ? '正在恢复连接…' : '正在连接网关…'));
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:astrchat_notifier/astrchat_notifier.dart';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/io_client.dart';
@@ -47,7 +48,11 @@ class GatewayCheckResult {
 }
 
 class GatewayClient extends ChangeNotifier {
-  GatewayClient({required this.store, this.onProfileSynced});
+  GatewayClient({required this.store, this.onProfileSynced}) {
+    if (_isIos) {
+      AstrchatNotifier.setOnBackgroundExpiring(_handleBackgroundExpiring);
+    }
+  }
 
   final LocalStore store;
   final Future<void> Function(ServerProfile updated)? onProfileSynced;
@@ -61,17 +66,22 @@ class GatewayClient extends ChangeNotifier {
   Timer? _pingTimer;
   Timer? _reconnectTimer;
   Timer? _typingTimer;
+  Timer? _resumingTimer;
 
   bool _disposed = false;
   bool _manualDisconnect = false;
   bool _isForeground = true;
   bool _pausedInBackground = false;
+  DateTime? _lastWsActivityAt;
+  DateTime? _backgroundedAt;
   int _reconnectAttempt = 0;
   int _demoSeqCounter = 0;
   int _demoReplyIndex = 0;
   PushSettings _demoPushSettings = const PushSettings();
 
   bool get isDemoMode => _profile?.isDemo == true;
+  bool get _isIos => !kIsWeb && Platform.isIOS;
+  bool get _isMobile => !kIsWeb && (Platform.isIOS || Platform.isAndroid);
 
   final List<ChatMessage> _messages = [];
   final Map<int, ChatMessage> _byOnebotId = {};
@@ -82,6 +92,7 @@ class GatewayClient extends ChangeNotifier {
   final StreamController<String> _pokeController = StreamController.broadcast();
 
   bool wsConnected = false;
+  bool isResuming = false;
   bool onebotConnected = false;
   bool bridgeConnected = false;
   bool pushConfigured = false;
@@ -363,20 +374,39 @@ class GatewayClient extends ChangeNotifier {
   Future<void> disconnect() async {
     _manualDisconnect = true;
     _pausedInBackground = false;
+    _backgroundedAt = null;
+    _lastWsActivityAt = null;
     _pingTimer?.cancel();
     _reconnectTimer?.cancel();
     _typingTimer?.cancel();
-    await _wsSub?.cancel();
-    _wsSub = null;
-    await _ws?.sink.close();
-    _ws = null;
+    _resumingTimer?.cancel();
+    if (_isIos) {
+      unawaited(AstrchatNotifier.endBackgroundKeepAlive());
+    }
+    await _closeWsSilently();
+    _resetHttpClient();
+    wsConnected = false;
+    isResuming = false;
+    isTyping = false;
+    notifyListeners();
+  }
+
+  void _resetHttpClient() {
     _httpClient?.close();
     _httpClient = null;
     _rawClient?.close(force: true);
     _rawClient = null;
-    wsConnected = false;
-    isTyping = false;
-    notifyListeners();
+  }
+
+  Future<void> _closeWsSilently() async {
+    final sub = _wsSub;
+    _wsSub = null;
+    final ws = _ws;
+    _ws = null;
+    await sub?.cancel();
+    try {
+      await ws?.sink.close();
+    } catch (_) {}
   }
 
   void _sendPresenceFrame(bool foreground) {
@@ -387,44 +417,85 @@ class GatewayClient extends ChangeNotifier {
     } catch (_) {}
   }
 
-  /// Syncs mobile/desktop foreground state so the gateway routes offline pushes
-  /// (Bark/ntfy) as soon as iOS suspends the app without closing its TCP socket.
-  Future<void> setAppForeground(bool foreground) async {
+  void _handleBackgroundExpiring() {
+    if (_disposed || _isForeground || isDemoMode) return;
+    // iOS is about to suspend our process after the ~25-30s official background grace window.
+    // Close the WebSocket cleanly before suspension so there is never a stale zombie socket on resume.
+    _pausedInBackground = true;
+    _sendPresenceFrame(false);
+    _pingTimer?.cancel();
+    _reconnectTimer?.cancel();
+    unawaited(_closeWsSilently());
+    if (wsConnected) {
+      wsConnected = false;
+      notifyListeners();
+    }
+  }
+
+  /// Syncs mobile/desktop foreground state:
+  /// - Sends `presence` so the gateway routes remote pushes (Bark/ntfy/Webhook) while backgrounded.
+  /// - On iOS, keeps the WebSocket alive during the official ~25-30s `beginBackgroundTask` grace window
+  ///   instead of disconnecting immediately on swipe/control-center, so short app switches never drop
+  ///   and delayed proactive tests / immediate replies can fire native iOS notifications.
+  /// - Only tears down WS right before iOS freezes the app (`onBackgroundExpiring`), and refreshes
+  ///   stale sockets cleanly on resume.
+  Future<void> setAppForeground(bool foreground, {bool isInactiveOnly = false}) async {
     _isForeground = foreground;
-    if (isDemoMode) return;
     if (foreground) {
+      final wasPaused = _pausedInBackground;
+      final bgAt = _backgroundedAt;
+      _backgroundedAt = null;
       _pausedInBackground = false;
-      _sendPresenceFrame(true);
-      if (_ws == null && !_disposed && _profile != null && !_manualDisconnect) {
+      if (_isIos) {
+        unawaited(AstrchatNotifier.endBackgroundKeepAlive());
+      }
+      if (isDemoMode) return;
+
+      final bgSec = bgAt == null ? 0 : DateTime.now().difference(bgAt).inSeconds;
+      final staleSec = _lastWsActivityAt == null
+          ? 0
+          : DateTime.now().difference(_lastWsActivityAt!).inSeconds;
+      final needsFreshReconnect =
+          wasPaused || _ws == null || !wsConnected || bgSec >= 15 || staleSec >= 25;
+
+      if (needsFreshReconnect && !_disposed && _profile != null && !_manualDisconnect) {
+        isResuming = true;
+        _resumingTimer?.cancel();
+        _resumingTimer = Timer(const Duration(seconds: 3), () {
+          if (!_disposed && isResuming) {
+            isResuming = false;
+            notifyListeners();
+          }
+        });
+        notifyListeners();
+        _pingTimer?.cancel();
+        _reconnectTimer?.cancel();
+        await _closeWsSilently();
+        // Recreate HttpClient after iOS background suspension so keep-alive sockets do not hang.
+        if (_isIos && (wasPaused || bgSec >= 15)) {
+          _resetHttpClient();
+        }
+        _ensureHttpClient();
+        _reconnectAttempt = 0;
         _openWebSocket();
+      } else {
+        _sendPresenceFrame(true);
       }
       await syncMessages();
       return;
     }
 
+    if (isDemoMode) return;
     _sendPresenceFrame(false);
-    // On Desktop (Windows/macOS/Linux) keep WS alive for live Toast notifications.
-    // On Android without remote push configured, also keep WS open while OS permits so local Android notifications fire.
-    final shouldCloseInBg = !kIsWeb && (Platform.isIOS || (Platform.isAndroid && pushConfigured));
-    if (!shouldCloseInBg) return;
+    if (isInactiveOnly) {
+      // Transient system overlays (Control Center, Notification Center, FaceID, photo picker):
+      // never tear down WebSocket.
+      return;
+    }
 
-    _pausedInBackground = true;
-    _pingTimer?.cancel();
-    _reconnectTimer?.cancel();
-    await Future<void>.delayed(const Duration(milliseconds: 50));
-    if (_disposed || _isForeground || !_pausedInBackground) return;
-
-    final sub = _wsSub;
-    _wsSub = null;
-    final ws = _ws;
-    _ws = null;
-    await sub?.cancel();
-    try {
-      await ws?.sink.close();
-    } catch (_) {}
-    if (wsConnected) {
-      wsConnected = false;
-      notifyListeners();
+    _backgroundedAt ??= DateTime.now();
+    if (_isIos) {
+      unawaited(AstrchatNotifier.beginBackgroundKeepAlive());
     }
   }
 
@@ -464,21 +535,24 @@ class GatewayClient extends ChangeNotifier {
           if (prof.cleanRoomId != 'default') 'room': prof.cleanRoomId,
         },
       );
-      _ws = IOWebSocketChannel.connect(
+      final channel = IOWebSocketChannel.connect(
         wsUri,
         headers: _authHeaders,
         customClient: _rawClient,
         pingInterval: const Duration(seconds: 20),
       );
-      _wsSub = _ws!.stream.listen(
+      _ws = channel;
+      _wsSub = channel.stream.listen(
         _handleWsMessage,
         onError: (err) {
+          if (_ws != channel) return;
           wsConnected = false;
           connectionError = '连接异常: $err';
           notifyListeners();
           _scheduleReconnect();
         },
         onDone: () {
+          if (_ws != channel) return;
           wsConnected = false;
           notifyListeners();
           _scheduleReconnect();
@@ -514,10 +588,13 @@ class GatewayClient extends ChangeNotifier {
     if (raw is! String) return;
     try {
       final frame = jsonDecode(raw) as Map<String, dynamic>;
+      _lastWsActivityAt = DateTime.now();
       final type = (frame['type'] ?? '').toString().toLowerCase();
       final data = frame['data'];
       if (type == 'hello' && data is Map<String, dynamic>) {
         wsConnected = true;
+        isResuming = false;
+        _resumingTimer?.cancel();
         _reconnectAttempt = 0;
         if (!_isForeground) {
           _sendPresenceFrame(false);
@@ -557,7 +634,9 @@ class GatewayClient extends ChangeNotifier {
           if (_isForeground && msg.seqId > lastReadSeqId) {
             markRead(msg.seqId);
           }
-          if (!_isForeground || isProactive) {
+          final remoteHandlesMobileBg =
+              !_isForeground && pushConfigured && !isDemoMode && _isMobile;
+          if ((_isForeground && isProactive) || (!_isForeground && !remoteHandlesMobileBg)) {
             unawaited(
               NotificationService.instance.showNotification(
                 title: msg.senderName.isNotEmpty ? msg.senderName : (_profile?.botName ?? 'AstrChat'),
@@ -588,7 +667,9 @@ class GatewayClient extends ChangeNotifier {
       } else if (type == 'poke' && data is Map<String, dynamic>) {
         final sender = (data['sender_name'] ?? _profile?.botName ?? 'AI 伙伴').toString();
         _pokeController.add('$sender 戳了戳你');
-        if (!_isForeground) {
+        final remoteHandlesMobileBg =
+            !_isForeground && pushConfigured && !isDemoMode && _isMobile;
+        if (!_isForeground && !remoteHandlesMobileBg) {
           unawaited(
             NotificationService.instance.showNotification(
               title: sender,
@@ -1812,6 +1893,10 @@ class GatewayClient extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _resumingTimer?.cancel();
+    if (_isIos) {
+      AstrchatNotifier.setOnBackgroundExpiring(null);
+    }
     for (final t in _proactiveTimers) {
       t.cancel();
     }

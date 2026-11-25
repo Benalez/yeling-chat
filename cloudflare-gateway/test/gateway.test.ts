@@ -421,4 +421,22 @@ describe("ChatRoomDO end-to-end gateway", () => {
     expect(pushCalls).toHaveLength(1);
     expect(pushCalls[0].url).toBe("https://push.example.com/hook");
   });
+
+  it("normalizes copied Bark sample URLs and sends timeSensitive level", async () => {
+    const { room, pushCalls } = createTestHarness({
+      BARK_URL: "https://api.day.app/DemoDeviceKey/这里改成你自己的推送内容/",
+    });
+    const res = await room.fetch(
+      new Request("https://chat.example.com/api/v1/push/test", {
+        method: "POST",
+        headers: { Authorization: "Bearer secret-access-token" },
+      })
+    );
+    expect(res.status).toBe(200);
+    expect(pushCalls).toHaveLength(1);
+    expect(pushCalls[0].url).toBe("https://api.day.app/DemoDeviceKey");
+    const sentBody = JSON.parse(String(pushCalls[0].init?.body ?? "{}")) as Record<string, unknown>;
+    expect(sentBody.level).toBe("timeSensitive");
+    expect(sentBody.url).toBe("astrchat://open");
+  });
 });

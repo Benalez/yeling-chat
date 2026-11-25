@@ -11,6 +11,6 @@ Pod::Spec.new do |s|
   s.public_header_files = 'Classes/**/*.h'
   s.dependency 'Flutter'
   s.platform         = :ios, '12.0'
-  s.frameworks       = 'UserNotifications'
+  s.frameworks       = 'UserNotifications', 'UIKit'
   s.pod_target_xcconfig = { 'DEFINES_MODULE' => 'YES' }
 end

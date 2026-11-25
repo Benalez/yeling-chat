@@ -51,6 +51,21 @@ export function formatCoalescedPushBody(
   return formatNotificationBody(last.plain_text, last.segments, showPreview);
 }
 
+export function normalizeBarkUrl(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  try {
+    const parsed = new URL(trimmed);
+    const segments = parsed.pathname.split("/").filter(Boolean);
+    if (parsed.hostname.toLowerCase() === "api.day.app" && segments.length > 1) {
+      return `${parsed.origin}/${segments[0]}`;
+    }
+    return trimmed.replace(/\/+$/, "");
+  } catch {
+    return trimmed.replace(/\/+$/, "");
+  }
+}
+
 export async function sendPushNotification(
   cfg: PushSettings,
   title: string,
@@ -59,13 +74,14 @@ export async function sendPushNotification(
 ): Promise<Record<string, unknown>> {
   const results: Record<string, unknown> = {};
 
-  const barkBase = cfg.bark_url.trim().replace(/\/+$/, "");
+  const barkBase = normalizeBarkUrl(cfg.bark_url);
   if (barkBase) {
     const payload: Record<string, unknown> = {
       title,
       body,
       group: cfg.bark_group.trim() || "astrchat",
       sound: cfg.bark_sound.trim() || "minuet",
+      level: "timeSensitive",
       isArchive: 1,
     };
     if (cfg.app_url_scheme.trim()) {

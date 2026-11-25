@@ -1,21 +1,86 @@
 #import "AstrchatNotifierPlugin.h"
+#import <UIKit/UIKit.h>
 #import <UserNotifications/UserNotifications.h>
 
 @interface AstrchatNotifierPlugin () <UNUserNotificationCenterDelegate>
+@property (nonatomic, strong) FlutterMethodChannel *channel;
+@property (nonatomic, assign) UIBackgroundTaskIdentifier bgTaskId;
 @end
 
 @implementation AstrchatNotifierPlugin
+
+- (instancetype)initWithChannel:(FlutterMethodChannel *)channel {
+    self = [super init];
+    if (self) {
+        _channel = channel;
+        _bgTaskId = UIBackgroundTaskInvalid;
+        [[NSNotificationCenter defaultCenter] addObserver:self
+                                                 selector:@selector(handleDidEnterBackground:)
+                                                     name:UIApplicationDidEnterBackgroundNotification
+                                                   object:nil];
+        [[NSNotificationCenter defaultCenter] addObserver:self
+                                                 selector:@selector(handleWillEnterForeground:)
+                                                     name:UIApplicationWillEnterForegroundNotification
+                                                   object:nil];
+    }
+    return self;
+}
+
+- (void)dealloc {
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
+    [self endBackgroundKeepAliveInternal];
+}
 
 + (void)registerWithRegistrar:(NSObject<FlutterPluginRegistrar> *)registrar {
     FlutterMethodChannel *channel = [FlutterMethodChannel
         methodChannelWithName:@"com.astrchat/notifier"
               binaryMessenger:[registrar messenger]];
-    AstrchatNotifierPlugin *instance = [[AstrchatNotifierPlugin alloc] init];
+    AstrchatNotifierPlugin *instance = [[AstrchatNotifierPlugin alloc] initWithChannel:channel];
     [registrar addMethodCallDelegate:instance channel:channel];
     UNUserNotificationCenter *center = [UNUserNotificationCenter currentNotificationCenter];
     if (center.delegate == nil) {
         center.delegate = instance;
     }
+}
+
+- (BOOL)beginBackgroundKeepAliveInternal {
+    UIApplication *app = [UIApplication sharedApplication];
+    if (self.bgTaskId != UIBackgroundTaskInvalid) {
+        return YES;
+    }
+    __weak typeof(self) weakSelf = self;
+    self.bgTaskId = [app beginBackgroundTaskWithName:@"AstrChatBackgroundKeepAlive"
+                                   expirationHandler:^{
+        __strong typeof(weakSelf) strongSelf = weakSelf;
+        if (!strongSelf) {
+            return;
+        }
+        UIBackgroundTaskIdentifier expiringId = strongSelf.bgTaskId;
+        strongSelf.bgTaskId = UIBackgroundTaskInvalid;
+        if (strongSelf.channel != nil) {
+            [strongSelf.channel invokeMethod:@"onBackgroundExpiring" arguments:nil];
+        }
+        if (expiringId != UIBackgroundTaskInvalid) {
+            [[UIApplication sharedApplication] endBackgroundTask:expiringId];
+        }
+    }];
+    return self.bgTaskId != UIBackgroundTaskInvalid;
+}
+
+- (void)endBackgroundKeepAliveInternal {
+    if (self.bgTaskId != UIBackgroundTaskInvalid) {
+        UIBackgroundTaskIdentifier taskId = self.bgTaskId;
+        self.bgTaskId = UIBackgroundTaskInvalid;
+        [[UIApplication sharedApplication] endBackgroundTask:taskId];
+    }
+}
+
+- (void)handleDidEnterBackground:(NSNotification *)notification {
+    [self beginBackgroundKeepAliveInternal];
+}
+
+- (void)handleWillEnterForeground:(NSNotification *)notification {
+    [self endBackgroundKeepAliveInternal];
 }
 
 - (void)handleMethodCall:(FlutterMethodCall *)call result:(FlutterResult)result {
@@ -42,6 +107,18 @@
         return;
     }
 
+    if ([@"beginBackgroundKeepAlive" isEqualToString:call.method]) {
+        BOOL started = [self beginBackgroundKeepAliveInternal];
+        result(@(started));
+        return;
+    }
+
+    if ([@"endBackgroundKeepAlive" isEqualToString:call.method]) {
+        [self endBackgroundKeepAliveInternal];
+        result(nil);
+        return;
+    }
+
     if ([@"showNotification" isEqualToString:call.method]) {
         NSDictionary *args = [call.arguments isKindOfClass:[NSDictionary class]] ? call.arguments : @{};
         NSString *title = [args[@"title"] isKindOfClass:[NSString class]] ? args[@"title"] : @"AstrChat";
@@ -53,6 +130,9 @@
         content.title = title;
         content.body = body;
         content.sound = [UNNotificationSound defaultSound];
+        if (@available(iOS 15.0, *)) {
+            content.interruptionLevel = UNNotificationInterruptionLevelActive;
+        }
 
         UNNotificationRequest *req = [UNNotificationRequest requestWithIdentifier:identifier
                                                                           content:content
@@ -79,9 +159,14 @@
        willPresentNotification:(UNNotification *)notification
          withCompletionHandler:(void (^)(UNNotificationPresentationOptions))completionHandler {
     if (@available(iOS 14.0, *)) {
-        completionHandler(UNNotificationPresentationOptionBanner | UNNotificationPresentationOptionSound | UNNotificationPresentationOptionBadge);
+        completionHandler(UNNotificationPresentationOptionBanner |
+                          UNNotificationPresentationOptionList |
+                          UNNotificationPresentationOptionSound |
+                          UNNotificationPresentationOptionBadge);
     } else {
-        completionHandler(UNNotificationPresentationOptionAlert | UNNotificationPresentationOptionSound | UNNotificationPresentationOptionBadge);
+        completionHandler(UNNotificationPresentationOptionAlert |
+                          UNNotificationPresentationOptionSound |
+                          UNNotificationPresentationOptionBadge);
     }
 }
 

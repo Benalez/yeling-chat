@@ -1,3 +1,6 @@
+import 'dart:io';
+
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 
 import '../services/gateway_client.dart';
@@ -10,6 +13,7 @@ Future<void> showProactivePushTestSheet(
   GatewayClient gateway,
 ) async {
   final botName = gateway.profile?.botName ?? 'AI 伙伴';
+  final isIos = !kIsWeb && Platform.isIOS;
   final textCtrl = TextEditingController(
     text: '嗨，我是 $botName，刚刚突然想到你了～ 这是一条主动消息推送测试 ✨',
   );
@@ -50,6 +54,25 @@ Future<void> showProactivePushTestSheet(
                       color: Theme.of(ctx).colorScheme.onSurface.withValues(alpha: 0.7),
                     ),
                   ),
+                  if (isIos && !gateway.isDemoMode && !gateway.pushConfigured) ...[
+                    const SizedBox(height: 10),
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: Theme.of(ctx).colorScheme.secondaryContainer.withValues(alpha: 0.55),
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: Text(
+                        'iOS 提示：短时后台（约 25 秒内）可直接弹出系统通知；若需要长时间锁屏或退出 App 后也能随时收到主动消息，请在设置页配置免费的 Bark（App Store 下载，1 分钟接入苹果官方 APNs 推送，点横幅直达本页）。',
+                        style: TextStyle(
+                          fontSize: 12,
+                          height: 1.4,
+                          color: Theme.of(ctx).colorScheme.onSecondaryContainer,
+                        ),
+                      ),
+                    ),
+                  ],
                   const SizedBox(height: 12),
                   TextField(
                     controller: textCtrl,

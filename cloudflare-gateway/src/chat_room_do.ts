@@ -4,6 +4,7 @@ import {
   formatCoalescedPushBody,
   formatNotificationBody,
   isPushConfigured,
+  normalizeBarkUrl,
   type PendingPushItem,
   sendPushNotification,
 } from "./push";
@@ -1150,7 +1151,7 @@ export class ChatRoomDO {
     }
     const current = this.getPushSettings();
     const next: PushSettings = {
-      bark_url: typeof body.bark_url === "string" ? body.bark_url.trim() : current.bark_url,
+      bark_url: typeof body.bark_url === "string" ? normalizeBarkUrl(body.bark_url) : current.bark_url,
       bark_sound: typeof body.bark_sound === "string" && body.bark_sound.trim() ? body.bark_sound.trim() : current.bark_sound,
       bark_group: typeof body.bark_group === "string" && body.bark_group.trim() ? body.bark_group.trim() : current.bark_group,
       app_url_scheme: typeof body.app_url_scheme === "string" ? body.app_url_scheme.trim() : current.app_url_scheme,

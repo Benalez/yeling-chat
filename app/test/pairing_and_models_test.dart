@@ -263,6 +263,19 @@ void main() {
     expect(whPush.isConfigured, isTrue);
     expect(whPush.toJson()['webhook_url'], 'https://push.example.com/hook');
 
+    expect(
+      PushSettings.normalizeBarkUrl('https://api.day.app/MyKey123/这里改成你自己的推送内容/'),
+      'https://api.day.app/MyKey123',
+    );
+    expect(
+      PushSettings.normalizeBarkUrl('https://api.day.app/MyKey123/'),
+      'https://api.day.app/MyKey123',
+    );
+    expect(
+      PushSettings.normalizeBarkUrl('https://bark.myhost.com/custom/MyKey123/'),
+      'https://bark.myhost.com/custom/MyKey123',
+    );
+
     expect(FaceCatalog.items.length, greaterThanOrEqualTo(45));
     FaceCatalog.recordRecent('179');
     expect(FaceCatalog.recentFaces.first.id, '179');

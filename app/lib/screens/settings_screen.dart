@@ -158,8 +158,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Future<void> _savePushSettings() async {
     setState(() => _savingPush = true);
     try {
+      final normalizedBark = PushSettings.normalizeBarkUrl(_barkUrlCtrl.text);
+      if (normalizedBark != _barkUrlCtrl.text.trim()) {
+        _barkUrlCtrl.text = normalizedBark;
+      }
       final settings = PushSettings(
-        barkUrl: _barkUrlCtrl.text.trim(),
+        barkUrl: normalizedBark,
         barkSound: _barkSound,
         barkGroup: _barkGroupCtrl.text.trim().isEmpty ? 'astrchat' : _barkGroupCtrl.text.trim(),
         appUrlScheme: 'astrchat://open',
@@ -184,6 +188,30 @@ class _SettingsScreenState extends State<SettingsScreen> {
     } finally {
       if (mounted) setState(() => _savingPush = false);
     }
+  }
+
+  void _showBarkGuideDialog() {
+    showDialog<void>(
+      context: context,
+      builder: (dlg) => AlertDialog(
+        title: const Text('iOS 后台锁屏推送（Bark 1 分钟配置）'),
+        content: const Text(
+          'iOS 系统会在退出 App 约 30 秒后冻结普通后台进程，但你家电脑上的 AI 伙伴与云网关始终 24 小时在线不会断联。\n\n'
+          '接入免费的 Bark（通过苹果官方 APNs 通道，几乎零耗电），即可在锁屏或划掉 App 后随时秒收主动消息：\n\n'
+          '1. 在 iPhone App Store 搜索并安装「Bark」（开源免费）\n'
+          '2. 打开 Bark 允许通知，复制页面里的推送地址（形如 https://api.day.app/你的Key）\n'
+          '3. 粘贴到上方「Bark 推送地址」→ 点「保存推送配置」→ 点「测试远程推送」验证即可\n\n'
+          '之后收到 Bark 锁屏横幅时，点一下通知就会自动跳回 AstrChat！',
+          style: TextStyle(fontSize: 13.5, height: 1.5),
+        ),
+        actions: [
+          FilledButton(
+            onPressed: () => Navigator.pop(dlg),
+            child: const Text('知道了'),
+          ),
+        ],
+      ),
+    );
   }
 
   Future<void> _testPush() async {
@@ -522,11 +550,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         controller: _barkUrlCtrl,
                         autocorrect: false,
                         keyboardType: TextInputType.url,
-                        decoration: const InputDecoration(
-                          labelText: 'Bark 推送地址 (iOS 推荐)',
+                        decoration: InputDecoration(
+                          labelText: 'Bark 推送地址 (iOS 锁屏/后台必配)',
                           hintText: 'https://api.day.app/YourDeviceKey',
                           isDense: true,
-                          border: OutlineInputBorder(),
+                          border: const OutlineInputBorder(),
+                          suffixIcon: IconButton(
+                            tooltip: '查看 Bark 1 分钟配置方法',
+                            icon: const Icon(Icons.help_outline_rounded),
+                            onPressed: _showBarkGuideDialog,
+                          ),
                         ),
                       ),
                       const SizedBox(height: 10),

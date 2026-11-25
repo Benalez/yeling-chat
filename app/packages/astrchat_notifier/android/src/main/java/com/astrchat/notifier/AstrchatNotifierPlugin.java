@@ -156,6 +156,16 @@ public class AstrchatNotifierPlugin implements
             return;
         }
 
+        if ("beginBackgroundKeepAlive".equals(call.method)) {
+            result.success(true);
+            return;
+        }
+
+        if ("endBackgroundKeepAlive".equals(call.method)) {
+            result.success(null);
+            return;
+        }
+
         if ("cancelAll".equals(call.method)) {
             if (appContext != null) {
                 NotificationManager nm = (NotificationManager) appContext.getSystemService(Context.NOTIFICATION_SERVICE);

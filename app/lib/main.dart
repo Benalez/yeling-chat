@@ -63,10 +63,17 @@ class _AstrChatAppState extends State<AstrChatApp> with WidgetsBindingObserver {
 
   @override
   Future<bool> didPushRouteInformation(RouteInformation routeInformation) async {
-    final raw = routeInformation.uri.toString();
+    final uri = routeInformation.uri;
+    final raw = uri.toString();
     final parsed = ServerProfile.tryParsePairing(raw);
     if (parsed != null) {
       _promptImportDeepLink(parsed);
+      return true;
+    }
+    final scheme = uri.scheme.toLowerCase();
+    if (scheme == 'astrchat' || scheme == 'yeling' || scheme == 'yelingchat') {
+      // Handle wake-up links from Bark/ntfy (e.g. astrchat://open) cleanly without pushing an unknown route.
+      _gateway.setAppForeground(true);
       return true;
     }
     return false;

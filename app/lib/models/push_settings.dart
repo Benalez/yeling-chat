@@ -63,8 +63,23 @@ class PushSettings {
     );
   }
 
+  static String normalizeBarkUrl(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return '';
+    final uri = Uri.tryParse(trimmed);
+    if (uri == null || !uri.hasScheme || uri.host.isEmpty) {
+      return trimmed.replaceAll(RegExp(r'/+$'), '');
+    }
+    final segments = uri.pathSegments.where((s) => s.trim().isNotEmpty).toList();
+    if (uri.host.toLowerCase() == 'api.day.app' && segments.length > 1) {
+      // Users often copy Bark's sample URL like https://api.day.app/<DeviceKey>/这里改成推送内容
+      return uri.replace(pathSegments: [segments.first], query: null, fragment: null).toString();
+    }
+    return trimmed.replaceAll(RegExp(r'/+$'), '');
+  }
+
   Map<String, dynamic> toJson() => {
-        'bark_url': barkUrl.trim(),
+        'bark_url': normalizeBarkUrl(barkUrl),
         'bark_sound': barkSound.trim().isEmpty ? 'minuet' : barkSound.trim(),
         'bark_group': barkGroup.trim().isEmpty ? 'astrchat' : barkGroup.trim(),
         'app_url_scheme': appUrlScheme.trim().isEmpty ? 'astrchat://open' : appUrlScheme.trim(),
