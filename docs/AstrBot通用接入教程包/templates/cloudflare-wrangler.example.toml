@@ -1,0 +1,28 @@
+name = "astrchat-gateway"
+main = "src/index.ts"
+compatibility_date = "2025-03-01"
+compatibility_flags = ["nodejs_compat"]
+
+[durable_objects]
+bindings = [
+  { name = "CHAT_ROOM", class_name = "ChatRoomDO" }
+]
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["ChatRoomDO"]
+
+[vars]
+BOT_NAME = "AI 伙伴"
+USER_NAME = "我"
+BOT_UIN = "100000001"
+USER_UIN = "200000001"
+APP_URL_SCHEME = "astrchat://open"
+BARK_GROUP = "astrchat"
+BARK_SOUND = "calypso"
+NOTIFY_PREVIEW = "true"
+OFFLINE_GRACE_SECONDS = "1.5"
+PUBLIC_BASE_URL = "https://chat.your-domain.com"
+
+# Deploy secrets separately (never hardcode in wrangler.toml):
+#   npx wrangler secret put ACCESS_TOKEN

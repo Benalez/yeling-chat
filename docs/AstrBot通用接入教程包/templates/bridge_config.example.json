@@ -1,0 +1,24 @@
+{
+  "cloud": {
+    "base_url": "https://chat.your-domain.com",
+    "token": "REPLACE_WITH_YOUR_RANDOM_ACCESS_TOKEN",
+    "room_id": "default",
+    "verify_tls": true
+  },
+  "onebot": {
+    "ws_url": "ws://127.0.0.1:6199/ws",
+    "ws_token": "",
+    "bot_uin": 100000001,
+    "bot_nickname": "AI 伙伴",
+    "user_uin": 200000001,
+    "user_nickname": "我",
+    "heartbeat_interval_seconds": 15.0
+  },
+  "health": {
+    "output_file": ""
+  },
+  "reconnect": {
+    "min_seconds": 1.0,
+    "max_seconds": 30.0
+  }
+}

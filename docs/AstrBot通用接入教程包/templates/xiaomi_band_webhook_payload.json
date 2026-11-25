@@ -1,0 +1,15 @@
+{
+  "source": "mi_band",
+  "steps": 8600,
+  "latest_bpm": 76,
+  "resting_bpm": 62,
+  "sleep_hours": 7.2,
+  "sleep_deep_hours": 1.6,
+  "sleep_core_hours": 4.2,
+  "sleep_rem_hours": 1.4,
+  "blood_oxygen": 98,
+  "stress": 36,
+  "active_energy_kcal": 380,
+  "exercise_minutes": 30,
+  "distance_m": 6100
+}

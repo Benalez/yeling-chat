@@ -1,0 +1,15 @@
+[Unit]
+Description=AstrChat Cloudflare Bridge for AstrBot
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/astrchat-bridge
+ExecStart=/opt/astrchat-bridge/.venv/bin/python /opt/astrchat-bridge/astrbot_bridge.py --config /opt/astrchat-bridge/bridge_config.json
+Restart=always
+RestartSec=5
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=multi-user.target
