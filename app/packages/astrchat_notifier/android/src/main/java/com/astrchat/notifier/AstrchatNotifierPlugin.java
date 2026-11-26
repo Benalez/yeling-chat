@@ -13,6 +13,8 @@ import android.hardware.Sensor;
 import android.hardware.SensorEvent;
 import android.hardware.SensorEventListener;
 import android.hardware.SensorManager;
+import android.media.AudioAttributes;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
@@ -150,6 +152,7 @@ public class AstrchatNotifierPlugin implements
             String body = call.argument("body");
             String channelId = call.argument("channelId");
             String channelName = call.argument("channelName");
+            String sound = call.argument("sound");
             if (title == null || title.isEmpty()) {
                 title = "AstrChat";
             }
@@ -162,7 +165,7 @@ public class AstrchatNotifierPlugin implements
             if (channelName == null || channelName.isEmpty()) {
                 channelName = "消息通知";
             }
-            boolean ok = dispatchNotification(id, title, body, channelId, channelName);
+            boolean ok = dispatchNotification(id, title, body, channelId, channelName, sound);
             result.success(ok);
             return;
         }
@@ -207,7 +210,14 @@ public class AstrchatNotifierPlugin implements
         result.notImplemented();
     }
 
-    private boolean dispatchNotification(int id, String title, String body, String channelId, String channelName) {
+    private boolean dispatchNotification(
+            int id,
+            String title,
+            String body,
+            String channelId,
+            String channelName,
+            String sound
+    ) {
         try {
             NotificationManager nm = (NotificationManager) appContext.getSystemService(Context.NOTIFICATION_SERVICE);
             if (nm == null) {
@@ -219,14 +229,32 @@ public class AstrchatNotifierPlugin implements
                 return false;
             }
 
+            Uri customSoundUri = null;
+            String resolvedChannelId = channelId;
+            if (sound != null && !sound.isEmpty() && !"default".equalsIgnoreCase(sound)) {
+                String rawName = sound.replaceAll("\\.[^.]+$", "").toLowerCase();
+                int resId = appContext.getResources().getIdentifier(rawName, "raw", appContext.getPackageName());
+                if (resId != 0) {
+                    customSoundUri = Uri.parse("android.resource://" + appContext.getPackageName() + "/raw/" + rawName);
+                    resolvedChannelId = channelId + "_" + rawName;
+                }
+            }
+
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 NotificationChannel ch = new NotificationChannel(
-                        channelId,
+                        resolvedChannelId,
                         channelName,
                         NotificationManager.IMPORTANCE_HIGH
                 );
                 ch.enableVibration(true);
                 ch.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
+                if (customSoundUri != null) {
+                    AudioAttributes attrs = new AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                            .build();
+                    ch.setSound(customSoundUri, attrs);
+                }
                 nm.createNotificationChannel(ch);
             }
 
@@ -249,11 +277,16 @@ public class AstrchatNotifierPlugin implements
 
             Notification.Builder builder;
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                builder = new Notification.Builder(appContext, channelId);
+                builder = new Notification.Builder(appContext, resolvedChannelId);
             } else {
                 builder = new Notification.Builder(appContext)
-                        .setPriority(Notification.PRIORITY_HIGH)
-                        .setDefaults(Notification.DEFAULT_ALL);
+                        .setPriority(Notification.PRIORITY_HIGH);
+                if (customSoundUri != null) {
+                    builder.setSound(customSoundUri)
+                            .setDefaults(Notification.DEFAULT_VIBRATE | Notification.DEFAULT_LIGHTS);
+                } else {
+                    builder.setDefaults(Notification.DEFAULT_ALL);
+                }
             }
 
             builder.setSmallIcon(smallIcon)

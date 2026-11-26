@@ -90,6 +90,7 @@ class AstrchatNotifier {
     required String body,
     String channelId = 'astrchat_messages',
     String channelName = '消息通知',
+    String sound = 'calypso',
     String payload = '',
   }) async {
     try {
@@ -99,6 +100,7 @@ class AstrchatNotifier {
         'body': body,
         'channelId': channelId,
         'channelName': channelName,
+        'sound': sound,
         'payload': payload,
       });
       return ok == true;

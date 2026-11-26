@@ -141,10 +141,27 @@
         NSNumber *rawId = [args[@"id"] isKindOfClass:[NSNumber class]] ? args[@"id"] : @(1001);
         NSString *identifier = [NSString stringWithFormat:@"astrchat_%@_%ld", rawId, (long)[[NSDate date] timeIntervalSince1970]];
 
+        NSString *soundArg = [args[@"sound"] isKindOfClass:[NSString class]] ? args[@"sound"] : @"calypso";
         UNMutableNotificationContent *content = [[UNMutableNotificationContent alloc] init];
         content.title = title;
         content.body = body;
-        content.sound = [UNNotificationSound defaultSound];
+        UNNotificationSound *notifSound = [UNNotificationSound defaultSound];
+        if (soundArg.length > 0 && ![soundArg isEqualToString:@"default"]) {
+            NSString *stem = [soundArg stringByDeletingPathExtension];
+            NSString *ext = [soundArg pathExtension];
+            NSString *resolvedName = nil;
+            if (ext.length > 0 && [[NSBundle mainBundle] pathForResource:stem ofType:ext] != nil) {
+                resolvedName = soundArg;
+            } else if ([[NSBundle mainBundle] pathForResource:stem ofType:@"wav"] != nil) {
+                resolvedName = [stem stringByAppendingString:@".wav"];
+            } else if ([[NSBundle mainBundle] pathForResource:stem ofType:@"caf"] != nil) {
+                resolvedName = [stem stringByAppendingString:@".caf"];
+            }
+            if (resolvedName != nil) {
+                notifSound = [UNNotificationSound soundNamed:resolvedName];
+            }
+        }
+        content.sound = notifSound;
         if (@available(iOS 15.0, *)) {
             content.interruptionLevel = UNNotificationInterruptionLevelActive;
         }

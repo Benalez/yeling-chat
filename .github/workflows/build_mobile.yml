@@ -37,6 +37,8 @@ jobs:
           flutter create --org com.yeling --project-name yeling_chat --platforms=android .
           rm -f test/widget_test.dart
           cp native_config/android/AndroidManifest.xml android/app/src/main/AndroidManifest.xml
+          mkdir -p android/app/src/main/res/raw
+          cp native_config/sounds/calypso.wav android/app/src/main/res/raw/calypso.wav
           python3 - <<'EOF'
           from pathlib import Path
           import re
@@ -188,6 +190,10 @@ jobs:
       - name: Package unsigned IPA for SideStore / AltStore
         working-directory: app/build/ios/iphoneos
         run: |
+          if [ ! -f Runner.app/calypso.wav ] && [ -f ../../../native_config/sounds/calypso.wav ]; then
+            cp ../../../native_config/sounds/calypso.wav Runner.app/calypso.wav
+          fi
+          test -f Runner.app/calypso.wav
           mkdir -p Payload
           cp -r Runner.app Payload/
           zip -r YelingChat-iOS-unsigned.ipa Payload

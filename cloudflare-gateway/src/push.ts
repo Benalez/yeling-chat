@@ -1,8 +1,13 @@
 import type { MessageSegment, PushSettings } from "./types";
 
 export interface PendingPushItem {
+  seq_id?: number;
   plain_text: string;
   segments: MessageSegment[];
+}
+
+export interface SendPushOptions {
+  iconUrl?: string;
 }
 
 export function isPushConfigured(cfg: PushSettings): boolean {
@@ -70,9 +75,11 @@ export async function sendPushNotification(
   cfg: PushSettings,
   title: string,
   body: string,
-  fetchFn: typeof fetch = fetch
+  fetchFn: typeof fetch = fetch,
+  opts: SendPushOptions = {}
 ): Promise<Record<string, unknown>> {
   const results: Record<string, unknown> = {};
+  const iconUrl = (opts.iconUrl ?? "").trim();
 
   const barkBase = normalizeBarkUrl(cfg.bark_url);
   if (barkBase) {
@@ -82,8 +89,11 @@ export async function sendPushNotification(
       group: cfg.bark_group.trim() || "astrchat",
       sound: cfg.bark_sound.trim() || "minuet",
       level: "timeSensitive",
-      isArchive: 1,
+      isArchive: 0,
     };
+    if (iconUrl) {
+      payload.icon = iconUrl;
+    }
     if (cfg.app_url_scheme.trim()) {
       payload.url = cfg.app_url_scheme.trim();
     }
@@ -109,6 +119,9 @@ export async function sendPushNotification(
       message: body,
       tags: ["speech_balloon"],
     };
+    if (iconUrl) {
+      jsonPayload.icon = iconUrl;
+    }
     if (cfg.app_url_scheme.trim()) {
       jsonPayload.click = cfg.app_url_scheme.trim();
     }

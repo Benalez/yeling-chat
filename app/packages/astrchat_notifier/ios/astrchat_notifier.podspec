@@ -9,6 +9,7 @@ Pod::Spec.new do |s|
   s.source           = { :path => '.' }
   s.source_files     = 'Classes/**/*'
   s.public_header_files = 'Classes/**/*.h'
+  s.resources        = ['Resources/*.wav']
   s.dependency 'Flutter'
   s.platform         = :ios, '12.0'
   s.frameworks       = 'UserNotifications', 'UIKit'

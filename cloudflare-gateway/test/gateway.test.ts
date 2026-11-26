@@ -422,14 +422,31 @@ describe("ChatRoomDO end-to-end gateway", () => {
     expect(pushCalls[0].url).toBe("https://push.example.com/hook");
   });
 
-  it("normalizes copied Bark sample URLs and sends timeSensitive level", async () => {
-    const { room, pushCalls } = createTestHarness({
+  it("normalizes copied Bark sample URLs, disables archive, attaches signed bot avatar icon, and honors local_notified ACK", async () => {
+    const { room, state, createdServers, pushCalls, authHeaders } = createTestHarness({
       BARK_URL: "https://api.day.app/DemoDeviceKey/这里改成你自己的推送内容/",
     });
+
+    // Upload a tiny valid PNG bot avatar
+    const tinyPng = new Uint8Array([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d,
+      0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+    ]);
+    const avFd = new FormData();
+    avFd.append("file", new File([tinyPng], "yeling.png", { type: "image/png" }));
+    const upAv = await room.fetch(
+      new Request("https://chat.example.com/api/v1/profile/avatar?role=bot", {
+        method: "POST",
+        headers: authHeaders,
+        body: avFd,
+      })
+    );
+    expect(upAv.status).toBe(200);
+
     const res = await room.fetch(
       new Request("https://chat.example.com/api/v1/push/test", {
         method: "POST",
-        headers: { Authorization: "Bearer secret-access-token" },
+        headers: authHeaders,
       })
     );
     expect(res.status).toBe(200);
@@ -437,6 +454,55 @@ describe("ChatRoomDO end-to-end gateway", () => {
     expect(pushCalls[0].url).toBe("https://api.day.app/DemoDeviceKey");
     const sentBody = JSON.parse(String(pushCalls[0].init?.body ?? "{}")) as Record<string, unknown>;
     expect(sentBody.level).toBe("timeSensitive");
+    expect(sentBody.isArchive).toBe(0);
     expect(sentBody.url).toBe("astrchat://open");
+    const iconUrl = String(sentBody.icon ?? "");
+    expect(iconUrl).toMatch(/^https:\/\/chat\.example\.com\/api\/v1\/public\/avatar\/bot\?sig=[0-9a-f]{24}&v=/);
+
+    // Signed public avatar endpoint works without Bearer token, rejects tampered sig
+    const iconRes = await room.fetch(new Request(iconUrl, { method: "GET" }));
+    expect(iconRes.status).toBe(200);
+    expect(iconRes.headers.get("Content-Type")).toBe("image/png");
+    const badRes = await room.fetch(
+      new Request("https://chat.example.com/api/v1/public/avatar/bot?sig=000000000000000000000000")
+    );
+    expect(badRes.status).toBe(403);
+
+    // Local-first handoff: backgrounded client ACKs local_notified -> cancels redundant Bark alarm
+    await room.fetch(
+      new Request("https://chat.example.com/ws?foreground=0", {
+        headers: { ...authHeaders, Upgrade: "websocket" },
+      })
+    );
+    const clientWs = createdServers[createdServers.length - 1];
+    await room.fetch(
+      new Request("https://chat.example.com/api/v1/bridge/ws?onebot_connected=1", {
+        headers: { Authorization: "Bearer secret-bridge-token", Upgrade: "websocket" },
+      })
+    );
+    const bridgeWs = createdServers[createdServers.length - 1];
+
+    await room.webSocketMessage(
+      bridgeWs as unknown as WebSocket,
+      JSON.stringify({
+        type: "bridge_bot_message",
+        req_id: "r-local-ack",
+        segments: [{ type: "text", text: "我在后台收到啦" }],
+        plain_text: "我在后台收到啦",
+      })
+    );
+    const delivered = clientWs.parsedMessages().find((m) => m.type === "message") as {
+      data: { seq_id: number };
+    };
+    expect(delivered?.data?.seq_id).toBeGreaterThan(0);
+    expect(await state.storage.getAlarm()).not.toBeNull();
+
+    await room.webSocketMessage(
+      clientWs as unknown as WebSocket,
+      JSON.stringify({ type: "local_notified", seq_id: delivered.data.seq_id })
+    );
+    expect(await state.storage.getAlarm()).toBeNull();
+    await room.alarm();
+    expect(pushCalls).toHaveLength(1); // still only the earlier /push/test call
   });
 });

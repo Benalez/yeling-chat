@@ -646,16 +646,28 @@ class GatewayClient extends ChangeNotifier {
           if (_isForeground && msg.seqId > lastReadSeqId) {
             markRead(msg.seqId);
           }
-          final remoteHandlesMobileBg =
-              !_isForeground && pushConfigured && !isDemoMode && _isMobile;
-          if ((_isForeground && isProactive) || (!_isForeground && !remoteHandlesMobileBg)) {
+          // Try native local notification first while app is still alive in the short
+          // background keep-alive window (~25-30s on iOS) so tapping jumps directly into
+          // chat with Calypso ringtone and zero Bark flash. Once delivered locally, ACK
+          // `local_notified` so the gateway cancels its pending 1.5s Bark fallback.
+          final shouldTryLocalBg = !_isForeground &&
+              (NotificationService.instance.enabled || !pushConfigured || isDemoMode || !_isMobile);
+          if ((_isForeground && isProactive) || shouldTryLocalBg) {
             unawaited(
-              NotificationService.instance.showNotification(
-                title: msg.senderName.isNotEmpty ? msg.senderName : (_profile?.botName ?? 'AstrChat'),
-                body: msg.quotePreview,
-                isProactive: isProactive,
-                emitInAppBanner: _isForeground && isProactive,
-              ),
+              NotificationService.instance
+                  .showNotification(
+                    title: msg.senderName.isNotEmpty ? msg.senderName : (_profile?.botName ?? 'AstrChat'),
+                    body: msg.quotePreview,
+                    isProactive: isProactive,
+                    emitInAppBanner: _isForeground && isProactive,
+                  )
+                  .then((shown) {
+                    if (shown && !_isForeground && msg.seqId > 0 && !isDemoMode) {
+                      try {
+                        _ws?.sink.add(jsonEncode({'type': 'local_notified', 'seq_id': msg.seqId}));
+                      } catch (_) {}
+                    }
+                  }),
             );
           }
         }

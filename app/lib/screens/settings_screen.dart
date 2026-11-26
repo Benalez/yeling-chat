@@ -543,7 +543,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               const SizedBox(height: 22),
               Center(
                 child: Text(
-                  'AstrChat · v0.5.1',
+                  'AstrChat · v0.5.2',
                   style: TextStyle(
                     fontSize: 12,
                     color: cs.onSurface.withValues(alpha: 0.4),
@@ -909,6 +909,7 @@ class _NotificationSettingsPageState extends State<_NotificationSettingsPage> {
   late double _offlineGraceSec;
   late bool _localNotifyEnabled;
   late bool _localPermGranted;
+  late String _localSound;
   bool _saving = false;
 
   bool get _isIos => !kIsWeb && Platform.isIOS;
@@ -929,6 +930,7 @@ class _NotificationSettingsPageState extends State<_NotificationSettingsPage> {
     _offlineGraceSec = cfg.offlineGraceSeconds;
     _localNotifyEnabled = widget.initialLocalEnabled;
     _localPermGranted = widget.initialPermGranted;
+    _localSound = NotificationService.instance.localSound == 'default' ? 'default' : 'calypso';
   }
 
   @override
@@ -1164,7 +1166,26 @@ class _NotificationSettingsPageState extends State<_NotificationSettingsPage> {
                           if (mounted) setState(() => _localNotifyEnabled = v);
                         },
                       ),
-                      const SizedBox(height: 4),
+                      const SizedBox(height: 6),
+                      DropdownButtonFormField<String>(
+                        key: ValueKey('local_sound_$_localSound'),
+                        initialValue: _localSound,
+                        decoration: const InputDecoration(
+                          labelText: '本机通知铃声（30秒内切后台直接由软件响铃）',
+                          isDense: true,
+                          border: OutlineInputBorder(),
+                        ),
+                        items: const [
+                          DropdownMenuItem(value: 'calypso', child: Text('Calypso（与 Bark 统一）')),
+                          DropdownMenuItem(value: 'default', child: Text('系统默认提示音')),
+                        ],
+                        onChanged: (v) async {
+                          if (v == null) return;
+                          setState(() => _localSound = v);
+                          await NotificationService.instance.setLocalSound(v);
+                        },
+                      ),
+                      const SizedBox(height: 10),
                       Row(
                         children: [
                           if (!_localPermGranted) ...[

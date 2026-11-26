@@ -29,6 +29,7 @@ class NotificationService {
 
   static const _enabledKey = 'astrchat_local_notify_enabled_v1';
   static const _previewKey = 'astrchat_local_notify_preview_v1';
+  static const _soundKey = 'astrchat_local_notify_sound_v1';
 
   final StreamController<InAppBannerNotice> _bannerController =
       StreamController<InAppBannerNotice>.broadcast();
@@ -39,6 +40,7 @@ class NotificationService {
   bool _desktopReady = false;
   bool enabled = true;
   bool showPreview = true;
+  String localSound = 'calypso';
   int _nextId = 1000;
 
   bool get isMobile => !kIsWeb && (Platform.isAndroid || Platform.isIOS);
@@ -61,6 +63,7 @@ class NotificationService {
       final prefs = await SharedPreferences.getInstance();
       enabled = prefs.getBool(_enabledKey) ?? true;
       showPreview = prefs.getBool(_previewKey) ?? true;
+      localSound = prefs.getString(_soundKey) ?? 'calypso';
     } catch (_) {}
 
     if (isDesktop) {
@@ -92,6 +95,15 @@ class NotificationService {
     } catch (_) {}
   }
 
+  Future<void> setLocalSound(String value) async {
+    final clean = value.trim().isEmpty ? 'calypso' : value.trim();
+    localSound = clean;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_soundKey, clean);
+    } catch (_) {}
+  }
+
   Future<bool> isPermissionGranted() async {
     if (kIsWeb) return false;
     if (isMobile) return AstrchatNotifier.isPermissionGranted();
@@ -115,6 +127,7 @@ class NotificationService {
     bool isProactive = false,
     bool emitInAppBanner = false,
     bool ignoreEnabledToggle = false,
+    String? soundOverride,
   }) async {
     await init();
     if (!enabled && !ignoreEnabledToggle) return false;
@@ -149,6 +162,7 @@ class NotificationService {
         body: resolvedBody,
         channelId: isProactive ? 'astrchat_proactive' : 'astrchat_messages',
         channelName: isProactive ? '伙伴主动消息' : '聊天消息通知',
+        sound: soundOverride ?? localSound,
       );
     }
 

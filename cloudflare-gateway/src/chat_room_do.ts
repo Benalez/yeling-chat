@@ -765,6 +765,61 @@ export class ChatRoomDO {
     }
   }
 
+  private async computePushIconSig(mediaId: string): Promise<string> {
+    const secret = this.getAccessToken();
+    if (!secret || !mediaId) return "";
+    const bytes = new TextEncoder().encode(`astrchat_push_icon:${secret}:${mediaId}`);
+    const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+    let hex = "";
+    for (let i = 0; i < 12; i++) {
+      hex += digest[i].toString(16).padStart(2, "0");
+    }
+    return hex;
+  }
+
+  private async buildBotPushIconUrl(): Promise<string> {
+    const mediaId = (this.getKv("avatar_bot_media_id") ?? "").trim();
+    if (!mediaId) return "";
+    const base =
+      (this.env.PUBLIC_BASE_URL ?? "").trim().replace(/\/+$/, "") ||
+      (this.getKv("public_origin") ?? "").trim().replace(/\/+$/, "");
+    if (!base) return "";
+    const sig = await this.computePushIconSig(mediaId);
+    if (!sig) return "";
+    const room = (this.getKv("room_name") ?? "").trim();
+    const roomQuery = room && room !== "default" ? `&room=${encodeURIComponent(room)}` : "";
+    return `${base}/api/v1/public/avatar/bot?sig=${sig}&v=${encodeURIComponent(mediaId)}${roomQuery}`;
+  }
+
+  private async dispatchPush(
+    pushCfg: PushSettings,
+    title: string,
+    body: string
+  ): Promise<Record<string, unknown>> {
+    const iconUrl = await this.buildBotPushIconUrl();
+    return sendPushNotification(pushCfg, title, body, this.fetchFn, { iconUrl });
+  }
+
+  private async handleGetPublicBotAvatar(url: URL): Promise<Response> {
+    const mediaId = (this.getKv("avatar_bot_media_id") ?? "").trim();
+    if (!mediaId) return jsonResponse({ detail: "Avatar not set" }, 404);
+    const sig = (url.searchParams.get("sig") ?? "").trim();
+    const expected = await this.computePushIconSig(mediaId);
+    if (!expected || !sig || !timingSafeEqualStr(expected, sig)) {
+      return jsonResponse({ detail: "Forbidden" }, 403);
+    }
+    const loaded = await this.media.readBytes(mediaId);
+    if (!loaded) return jsonResponse({ detail: "Avatar media missing" }, 404);
+    return new Response(loaded.data, {
+      status: 200,
+      headers: {
+        "Content-Type": loaded.meta.mime_type,
+        "Content-Length": String(loaded.data.byteLength),
+        "Cache-Control": "public, max-age=86400",
+      },
+    });
+  }
+
   private async cancelPendingPush(): Promise<void> {
     this.setKv("pending_push", "[]");
     const proactive = this.getScheduledProactive();
@@ -780,6 +835,26 @@ export class ChatRoomDO {
     }
   }
 
+  private async ackPendingPushUpTo(seqId: number): Promise<void> {
+    let queue: PendingPushItem[] = [];
+    try {
+      const raw = this.getKv("pending_push");
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) queue = parsed as PendingPushItem[];
+      }
+    } catch {
+      queue = [];
+    }
+    if (queue.length === 0) return;
+    const remaining = queue.filter((item) => item.seq_id === undefined || item.seq_id > seqId);
+    if (remaining.length === 0) {
+      await this.cancelPendingPush();
+    } else if (remaining.length !== queue.length) {
+      this.setKv("pending_push", JSON.stringify(remaining));
+    }
+  }
+
   private async enqueueOfflinePush(msg: StoredMessage): Promise<void> {
     if (this.foregroundClientCount() > 0) return;
     const pushCfg = this.getPushSettings();
@@ -789,7 +864,7 @@ export class ChatRoomDO {
     const graceSec = Math.max(0, pushCfg.offline_grace_seconds);
     if (graceSec <= 0) {
       const body = formatNotificationBody(msg.plain_text, msg.segments, pushCfg.notify_preview);
-      await sendPushNotification(pushCfg, prof.bot_name, body, this.fetchFn);
+      await this.dispatchPush(pushCfg, prof.bot_name, body);
       return;
     }
 
@@ -804,7 +879,7 @@ export class ChatRoomDO {
       queue = [];
     }
 
-    queue.push({ plain_text: msg.plain_text, segments: msg.segments });
+    queue.push({ seq_id: msg.seq_id, plain_text: msg.plain_text, segments: msg.segments });
     this.setKv("pending_push", JSON.stringify(queue.slice(-10)));
     await this.scheduleEarliestAlarm(Date.now() + Math.round(graceSec * 1000));
   }
@@ -829,7 +904,7 @@ export class ChatRoomDO {
     const pushCfg = this.getPushSettings();
     if (isPushConfigured(pushCfg) && (forcePush || this.foregroundClientCount() === 0)) {
       const body = formatNotificationBody(message.plain_text, message.segments, pushCfg.notify_preview);
-      pushResults = await sendPushNotification(pushCfg, prof.bot_name, body, this.fetchFn);
+      pushResults = await this.dispatchPush(pushCfg, prof.bot_name, body);
     }
     return { message, pushResults };
   }
@@ -873,7 +948,7 @@ export class ChatRoomDO {
       if (isPushConfigured(pushCfg)) {
         const prof = this.getProfileSettings();
         const body = formatCoalescedPushBody(queue, pushCfg.notify_preview);
-        await sendPushNotification(pushCfg, prof.bot_name, body, this.fetchFn);
+        await this.dispatchPush(pushCfg, prof.bot_name, body);
       }
     }
 
@@ -946,6 +1021,23 @@ export class ChatRoomDO {
     const method = request.method.toUpperCase();
 
     // Public routes
+    if (url.protocol === "https:" || url.protocol === "http:") {
+      if (this.getKv("public_origin") !== url.origin) {
+        this.setKv("public_origin", url.origin);
+      }
+      const rawRoom = (request.headers.get("X-Room-ID") || url.searchParams.get("room") || "")
+        .trim()
+        .replace(/[^a-zA-Z0-9_-]/g, "")
+        .slice(0, 48);
+      if (rawRoom && this.getKv("room_name") !== rawRoom) {
+        this.setKv("room_name", rawRoom);
+      }
+    }
+
+    if (method === "GET" && path === "/api/v1/public/avatar/bot") {
+      return this.handleGetPublicBotAvatar(url);
+    }
+
     if (method === "GET" && path === "/") {
       return jsonResponse({
         name: "AstrChat Cloudflare Gateway",
@@ -1083,11 +1175,10 @@ export class ChatRoomDO {
         return jsonResponse({ ok: false, detail: "No Bark or ntfy destination configured" });
       }
       const prof = this.getProfileSettings();
-      const results = await sendPushNotification(
+      const results = await this.dispatchPush(
         pushCfg,
         prof.bot_name,
-        `测试通知：${prof.bot_name} 后台锁屏提醒已就绪`,
-        this.fetchFn
+        `测试通知：${prof.bot_name} 后台锁屏提醒已就绪`
       );
       return jsonResponse({ ok: true, results });
     }
@@ -1842,6 +1933,15 @@ export class ChatRoomDO {
       return;
     }
 
+    if (type === "local_notified") {
+      this.writeAttachment(ws, att);
+      const seq = Number(frame.seq_id ?? 0);
+      if (Number.isFinite(seq) && seq > 0) {
+        await this.ackPendingPushUpTo(seq);
+      }
+      return;
+    }
+
     if (type === "poke") {
       this.writeAttachment(ws, att);
       if (this.isOneBotConnected()) {
@@ -1975,7 +2075,7 @@ export class ChatRoomDO {
       if (this.foregroundClientCount() === 0) {
         const pushCfg = this.getPushSettings();
         if (isPushConfigured(pushCfg)) {
-          await sendPushNotification(pushCfg, prof.bot_name, `${prof.bot_name} 戳了戳你`, this.fetchFn);
+          await this.dispatchPush(pushCfg, prof.bot_name, `${prof.bot_name} 戳了戳你`);
         }
       }
       return;
