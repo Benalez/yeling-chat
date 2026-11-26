@@ -234,8 +234,11 @@ public class AstrchatNotifierPlugin implements
             if (sound != null && !sound.isEmpty() && !"default".equalsIgnoreCase(sound)) {
                 String rawName = sound.replaceAll("\\.[^.]+$", "").toLowerCase();
                 int resId = appContext.getResources().getIdentifier(rawName, "raw", appContext.getPackageName());
+                if (resId == 0 && "calypso".equals(rawName)) {
+                    resId = R.raw.calypso;
+                }
                 if (resId != 0) {
-                    customSoundUri = Uri.parse("android.resource://" + appContext.getPackageName() + "/raw/" + rawName);
+                    customSoundUri = Uri.parse("android.resource://" + appContext.getPackageName() + "/" + resId);
                     resolvedChannelId = channelId + "_" + rawName;
                 }
             }

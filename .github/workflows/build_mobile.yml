@@ -39,6 +39,7 @@ jobs:
           cp native_config/android/AndroidManifest.xml android/app/src/main/AndroidManifest.xml
           mkdir -p android/app/src/main/res/raw
           cp native_config/sounds/calypso.wav android/app/src/main/res/raw/calypso.wav
+          cp native_config/android/keep.xml android/app/src/main/res/raw/keep.xml
           python3 - <<'EOF'
           from pathlib import Path
           import re
@@ -117,7 +118,9 @@ jobs:
           flutter test
       - name: Build Android Release APK
         working-directory: app
-        run: flutter build apk --release
+        run: |
+          flutter build apk --release
+          unzip -l build/app/outputs/flutter-apk/app-release.apk | grep -i "\.wav"
       - name: Upload Android APK
         uses: actions/upload-artifact@v4
         with:
