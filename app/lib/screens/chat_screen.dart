@@ -130,6 +130,8 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   List<int> _searchMatchIndices = [];
   int _searchCursor = 0;
   int _lastMsgCount = 0;
+  String _lastTailKey = '';
+  double _lastKeyboardInset = 0;
   int _unreadWhileScrolledUp = 0;
   bool _showScrollToBottom = false;
   ChatMessage? _replyTarget;
@@ -153,6 +155,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     widget.gateway.addListener(_onGatewayUpdate);
     _scrollCtrl.addListener(_onScroll);
+    _inputFocusNode.addListener(_onInputFocusChanged);
     _pokeSub = widget.gateway.onPoke.listen((text) {
       if (!mounted) return;
       HapticFeedback.mediumImpact();
@@ -169,8 +172,23 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         if (mounted) setState(() => _activeBanner = null);
       });
     });
-    _lastMsgCount = widget.gateway.messages.length;
-    WidgetsBinding.instance.addPostFrameCallback((_) => _scrollToBottom(jump: true));
+    final initialMsgs = widget.gateway.messages;
+    _lastMsgCount = initialMsgs.length;
+    _lastTailKey = initialMsgs.isNotEmpty ? initialMsgs.last.stableKey : '';
+  }
+
+  @override
+  void didUpdateWidget(covariant ChatScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.activeProfile.id != widget.activeProfile.id) {
+      final msgs = widget.gateway.messages;
+      _lastMsgCount = msgs.length;
+      _lastTailKey = msgs.isNotEmpty ? msgs.last.stableKey : '';
+      _hasMoreHistory = true;
+      _unreadWhileScrolledUp = 0;
+      _showScrollToBottom = false;
+      WidgetsBinding.instance.addPostFrameCallback((_) => _scrollToBottom(jump: true));
+    }
   }
 
   @override
@@ -178,6 +196,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     WidgetsBinding.instance.removeObserver(this);
     widget.gateway.removeListener(_onGatewayUpdate);
     _scrollCtrl.removeListener(_onScroll);
+    _inputFocusNode.removeListener(_onInputFocusChanged);
     _pokeSub?.cancel();
     _bannerSub?.cancel();
     _bannerTimer?.cancel();
@@ -190,10 +209,45 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     super.dispose();
   }
 
+  bool get _isActivelyTyping =>
+      _inputFocusNode.hasFocus || _inputCtrl.text.isNotEmpty || _lastKeyboardInset > 0;
+
+  void _onInputFocusChanged() {
+    if (!mounted) return;
+    if (_inputFocusNode.hasFocus) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _scrollToBottom();
+      });
+    }
+  }
+
+  @override
+  void didChangeMetrics() {
+    super.didChangeMetrics();
+    if (!mounted) return;
+    final views = WidgetsBinding.instance.platformDispatcher.views;
+    if (views.isEmpty) return;
+    final view = views.first;
+    final bottomInset = view.viewInsets.bottom / view.devicePixelRatio;
+    final wasClosed = _lastKeyboardInset <= 20;
+    final nowOpening = bottomInset > _lastKeyboardInset && bottomInset > 20;
+    _lastKeyboardInset = bottomInset;
+    if (nowOpening && (wasClosed || _inputFocusNode.hasFocus)) {
+      if (_isNearBottom || _inputFocusNode.hasFocus) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) _scrollToBottom(jump: true);
+        });
+      }
+    }
+  }
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       widget.gateway.setAppForeground(true);
+      if (_isNearBottom) {
+        WidgetsBinding.instance.addPostFrameCallback((_) => _scrollToBottom(jump: true));
+      }
     } else if (shouldReportBackgroundLifecycle(state, isDesktop: _isDesktop)) {
       widget.gateway.setAppForeground(
         false,
@@ -202,16 +256,16 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     }
   }
 
+  /// With `ListView(reverse: true)`, offset `0.0` is always anchored at the newest message.
   bool get _isNearBottom {
     if (!_scrollCtrl.hasClients) return true;
-    final pos = _scrollCtrl.position;
-    return (pos.maxScrollExtent - pos.pixels) <= 140;
+    return _scrollCtrl.position.pixels <= 140;
   }
 
   void _onScroll() {
     if (!_scrollCtrl.hasClients) return;
     final pos = _scrollCtrl.position;
-    final nearBottom = (pos.maxScrollExtent - pos.pixels) <= 140;
+    final nearBottom = pos.pixels <= 140;
     if (nearBottom && (_showScrollToBottom || _unreadWhileScrolledUp > 0)) {
       setState(() {
         _showScrollToBottom = false;
@@ -221,7 +275,11 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       setState(() => _showScrollToBottom = true);
     }
 
-    if (pos.pixels <= 60 && !_loadingHistory && _hasMoreHistory && widget.gateway.messages.isNotEmpty) {
+    if (pos.maxScrollExtent > 0 &&
+        (pos.maxScrollExtent - pos.pixels) <= 80 &&
+        !_loadingHistory &&
+        _hasMoreHistory &&
+        widget.gateway.messages.isNotEmpty) {
       _loadOlderHistory();
     }
   }
@@ -242,26 +300,39 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
 
   void _onGatewayUpdate() {
     if (!mounted) return;
-    final count = widget.gateway.messages.length;
-    final delta = count - _lastMsgCount;
+    final msgs = widget.gateway.messages;
+    final count = msgs.length;
+    final prevCount = _lastMsgCount;
+    final delta = count - prevCount;
+    final newTailKey = msgs.isNotEmpty ? msgs.last.stableKey : '';
+    final tailChanged = newTailKey.isNotEmpty && newTailKey != _lastTailKey;
+    final latestMsg = msgs.isNotEmpty ? msgs.last : null;
     _lastMsgCount = count;
-    if (delta > 0 && !_isNearBottom) {
+    _lastTailKey = newTailKey;
+
+    final isInitialLoad = prevCount == 0 && count > 0;
+    final shouldFollowNewMsg = tailChanged &&
+        (_isNearBottom || _isActivelyTyping || (latestMsg?.isUser == true));
+
+    if (delta > 0 && tailChanged && !isInitialLoad && !shouldFollowNewMsg) {
       _unreadWhileScrolledUp += delta;
     }
     setState(() {});
-    if (delta > 0 && _isNearBottom) {
+
+    if (isInitialLoad) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _scrollToBottom(jump: true));
+    } else if (shouldFollowNewMsg) {
       WidgetsBinding.instance.addPostFrameCallback((_) => _scrollToBottom());
     }
   }
 
   void _scrollToBottom({bool jump = false}) {
     if (!_scrollCtrl.hasClients) return;
-    final max = _scrollCtrl.position.maxScrollExtent;
-    if (jump) {
-      _scrollCtrl.jumpTo(max);
+    if (jump || _scrollCtrl.position.pixels <= 1) {
+      _scrollCtrl.jumpTo(0.0);
     } else {
       _scrollCtrl.animateTo(
-        max,
+        0.0,
         duration: const Duration(milliseconds: 220),
         curve: Curves.easeOut,
       );
@@ -277,7 +348,8 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   void _scrollToMessageIndex(int idx, {String? stableKey, int? onebotMsgId}) {
     final msgs = widget.gateway.messages;
     if (idx < 0 || idx >= msgs.length || !_scrollCtrl.hasClients) return;
-    final ratio = msgs.length <= 1 ? 1.0 : idx / (msgs.length - 1);
+    // In a reversed ListView, index `msgs.length - 1` is at offset 0.0 and index 0 is at maxScrollExtent.
+    final ratio = msgs.length <= 1 ? 0.0 : (msgs.length - 1 - idx) / (msgs.length - 1);
     final estOffset = ratio * _scrollCtrl.position.maxScrollExtent;
     _scrollCtrl.animateTo(
       estOffset.clamp(0.0, _scrollCtrl.position.maxScrollExtent),
@@ -1047,6 +1119,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                             )
                           : ListView.builder(
                               controller: _scrollCtrl,
+                              reverse: true,
                               physics: const BouncingScrollPhysics(
                                 parent: AlwaysScrollableScrollPhysics(),
                               ),
@@ -1058,7 +1131,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                               ),
                               itemCount: msgs.length + 1,
                               itemBuilder: (context, index) {
-                                if (index == 0) {
+                                if (index == msgs.length) {
                                   if (!_hasMoreHistory || widget.activeProfile.isDemo) {
                                     return const SizedBox(height: 8);
                                   }
@@ -1072,7 +1145,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                                     ),
                                   );
                                 }
-                                final msgIdx = index - 1;
+                                final msgIdx = msgs.length - 1 - index;
                                 final msg = msgs[msgIdx];
                                 final prev = msgIdx > 0 ? msgs[msgIdx - 1] : null;
                                 final showDivider = shouldShowTimeDivider(prev, msg);

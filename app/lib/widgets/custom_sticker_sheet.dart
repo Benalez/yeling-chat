@@ -146,7 +146,7 @@ Future<int> pickAndAddCustomStickers(
       );
       if (saved != null) {
         added++;
-        if (saved.isGif) gifCount++;
+        if (await isAnimatedImageFile(entry.file)) gifCount++;
       }
     }
     if (context.mounted && added > 0) {
@@ -391,13 +391,19 @@ class _StickerCell extends StatefulWidget {
   State<_StickerCell> createState() => _StickerCellState();
 }
 
+class _ResolvedStickerPreview {
+  const _ResolvedStickerPreview(this.file, {required this.isAnimated});
+  final File file;
+  final bool isAnimated;
+}
+
 class _StickerCellState extends State<_StickerCell> {
-  late Future<File?> _fileFuture;
+  late Future<_ResolvedStickerPreview?> _previewFuture;
 
   @override
   void initState() {
     super.initState();
-    _fileFuture = widget.client.ensureStickerFile(widget.sticker);
+    _previewFuture = _loadPreview();
   }
 
   @override
@@ -406,8 +412,15 @@ class _StickerCellState extends State<_StickerCell> {
     if (oldWidget.sticker.id != widget.sticker.id ||
         oldWidget.sticker.localPath != widget.sticker.localPath ||
         oldWidget.sticker.mediaId != widget.sticker.mediaId) {
-      _fileFuture = widget.client.ensureStickerFile(widget.sticker);
+      _previewFuture = _loadPreview();
     }
+  }
+
+  Future<_ResolvedStickerPreview?> _loadPreview() async {
+    final file = await widget.client.ensureStickerFile(widget.sticker);
+    if (file == null) return null;
+    final animated = await isAnimatedImageFile(file);
+    return _ResolvedStickerPreview(file, isAnimated: animated);
   }
 
   @override
@@ -422,99 +435,100 @@ class _StickerCellState extends State<_StickerCell> {
         onTap: widget.onTap,
         onLongPress: widget.onLongPress,
         onSecondaryTap: widget.onLongPress,
-        child: Stack(
-          fit: StackFit.expand,
-          children: [
-            ClipRRect(
-              borderRadius: BorderRadius.circular(10),
-              child: Padding(
-                padding: EdgeInsets.fromLTRB(4, 4, 4, semantic.isNotEmpty ? 16 : 4),
-                child: FutureBuilder<File?>(
-                  future: _fileFuture,
-                  builder: (context, snap) {
-                    final file = snap.data;
-                    if (file == null) {
-                      return Center(
-                        child: Icon(
-                          Icons.image_outlined,
-                          size: 22,
-                          color: dark ? Colors.white38 : Colors.black26,
-                        ),
-                      );
-                    }
-                    return Image.file(
-                      file,
-                      fit: BoxFit.contain,
-                      gaplessPlayback: true,
-                      errorBuilder: (_, __, ___) => Icon(
-                        Icons.broken_image_outlined,
-                        size: 20,
-                        color: dark ? Colors.white38 : Colors.black26,
+        child: FutureBuilder<_ResolvedStickerPreview?>(
+          future: _previewFuture,
+          builder: (context, snap) {
+            final preview = snap.data;
+            final file = preview?.file;
+            final showGifBadge = preview?.isAnimated == true;
+            return Stack(
+              fit: StackFit.expand,
+              children: [
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(10),
+                  child: Padding(
+                    padding: EdgeInsets.fromLTRB(4, 4, 4, semantic.isNotEmpty ? 16 : 4),
+                    child: file == null
+                        ? Center(
+                            child: Icon(
+                              Icons.image_outlined,
+                              size: 22,
+                              color: dark ? Colors.white38 : Colors.black26,
+                            ),
+                          )
+                        : Image.file(
+                            file,
+                            fit: BoxFit.contain,
+                            gaplessPlayback: true,
+                            errorBuilder: (_, __, ___) => Icon(
+                              Icons.broken_image_outlined,
+                              size: 20,
+                              color: dark ? Colors.white38 : Colors.black26,
+                            ),
+                          ),
+                  ),
+                ),
+                if (showGifBadge)
+                  Positioned(
+                    top: 3,
+                    left: 3,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+                      decoration: BoxDecoration(
+                        color: Colors.black.withValues(alpha: 0.58),
+                        borderRadius: BorderRadius.circular(4),
                       ),
-                    );
-                  },
-                ),
-              ),
-            ),
-            if (widget.sticker.isGif)
-              Positioned(
-                top: 3,
-                left: 3,
-                child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
-                  decoration: BoxDecoration(
-                    color: Colors.black.withValues(alpha: 0.58),
-                    borderRadius: BorderRadius.circular(4),
-                  ),
-                  child: const Text(
-                    'GIF',
-                    style: TextStyle(
-                      color: Colors.white,
-                      fontSize: 8.5,
-                      fontWeight: FontWeight.w700,
-                      letterSpacing: 0.3,
+                      child: const Text(
+                        'GIF',
+                        style: TextStyle(
+                          color: Colors.white,
+                          fontSize: 8.5,
+                          fontWeight: FontWeight.w700,
+                          letterSpacing: 0.3,
+                        ),
+                      ),
                     ),
                   ),
-                ),
-              ),
-            if (semantic.isNotEmpty)
-              Positioned(
-                left: 2,
-                right: 2,
-                bottom: 2,
-                child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 3, vertical: 1),
-                  decoration: BoxDecoration(
-                    color: (dark ? Colors.black : Colors.white).withValues(alpha: 0.72),
-                    borderRadius: BorderRadius.circular(5),
-                  ),
-                  child: Text(
-                    semantic,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
-                      fontSize: 9.5,
-                      color: dark ? Colors.white70 : Colors.black87,
+                if (semantic.isNotEmpty)
+                  Positioned(
+                    left: 2,
+                    right: 2,
+                    bottom: 2,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 3, vertical: 1),
+                      decoration: BoxDecoration(
+                        color: (dark ? Colors.black : Colors.white).withValues(alpha: 0.72),
+                        borderRadius: BorderRadius.circular(5),
+                      ),
+                      child: Text(
+                        semantic,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          fontSize: 9.5,
+                          color: dark ? Colors.white70 : Colors.black87,
+                        ),
+                      ),
                     ),
                   ),
-                ),
-              ),
-            if (widget.manageMode)
-              Positioned(
-                top: 2,
-                right: 2,
-                child: Container(
-                  width: 18,
-                  height: 18,
-                  decoration: BoxDecoration(
-                    color: widget.palette.accent,
-                    shape: BoxShape.circle,
+                if (widget.manageMode)
+                  Positioned(
+                    top: 2,
+                    right: 2,
+                    child: Container(
+                      width: 18,
+                      height: 18,
+                      decoration: BoxDecoration(
+                        color: widget.palette.accent,
+                        shape: BoxShape.circle,
+                      ),
+                      child: const Icon(Icons.more_horiz, size: 12, color: Colors.white),
+                    ),
                   ),
-                  child: const Icon(Icons.more_horiz, size: 12, color: Colors.white),
-                ),
-              ),
-          ],
+              ],
+            );
+          },
         ),
       ),
     );

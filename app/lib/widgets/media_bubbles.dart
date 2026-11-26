@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 
 import '../models/chat_message.dart';
 import '../services/gateway_client.dart';
+import '../services/sticker_intent.dart';
 
 /// Reads pixel dimensions from PNG/GIF/WebP/JPEG header bytes without full decode.
 Size? probeImageDimensions(Uint8List bytes) {
@@ -137,9 +138,10 @@ BoxConstraints computeChatImageConstraints({
 }
 
 class _ResolvedChatImage {
-  const _ResolvedChatImage(this.file, this.size);
+  const _ResolvedChatImage(this.file, this.size, {required this.isAnimated});
   final File file;
   final Size? size;
+  final bool isAnimated;
 }
 
 class PinnedImageBubble extends StatefulWidget {
@@ -178,16 +180,26 @@ class _PinnedImageBubbleState extends State<PinnedImageBubble> {
     final file = await widget.gateway.getOrFetchMediaFile(widget.segment);
     if (file == null || !await file.exists()) return null;
     Size? dims;
+    var animated = false;
     try {
       final raf = await file.open();
       try {
         final header = await raf.read(65536);
         dims = probeImageDimensions(header);
+        animated = isAnimatedImageBytes(header);
+        if (!animated &&
+            header.length == 65536 &&
+            header[0] == 0x47 &&
+            header[1] == 0x49 &&
+            header[2] == 0x46) {
+          // Large multi-frame GIF whose 2nd frame begins after the first 64KB
+          animated = await isAnimatedImageFile(file);
+        }
       } finally {
         await raf.close();
       }
     } catch (_) {}
-    return _ResolvedChatImage(file, dims);
+    return _ResolvedChatImage(file, dims, isAnimated: animated);
   }
 
   void _openFullScreen(File file) {
@@ -277,8 +289,7 @@ class _PinnedImageBubbleState extends State<PinnedImageBubble> {
           isCustomSticker: isCustomSticker,
           imageSize: resolved.size,
         );
-        final isGif = widget.segment.isGif ||
-            resolved.file.path.toLowerCase().endsWith('.gif');
+        final isAnimatedGif = resolved.isAnimated;
         final stickerTag = widget.segment.effectiveStickerName;
         return GestureDetector(
           onTap: () => _openFullScreen(resolved.file),
@@ -294,7 +305,7 @@ class _PinnedImageBubbleState extends State<PinnedImageBubble> {
                     gaplessPlayback: true,
                   ),
                 ),
-                if (isGif)
+                if (isAnimatedGif)
                   Positioned(
                     top: 6,
                     left: 6,
