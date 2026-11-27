@@ -140,6 +140,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
 
   bool _showFaceDrawer = false;
   bool _showToolsDrawer = false;
+  bool _hasDraftText = false;
   bool _voiceMode = false;
   bool _recording = false;
   bool _cancelRecordArmed = false;
@@ -155,6 +156,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     widget.gateway.addListener(_onGatewayUpdate);
     _scrollCtrl.addListener(_onScroll);
+    _inputCtrl.addListener(_onInputChanged);
     _inputFocusNode.addListener(_onInputFocusChanged);
     _pokeSub = widget.gateway.onPoke.listen((text) {
       if (!mounted) return;
@@ -196,6 +198,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     WidgetsBinding.instance.removeObserver(this);
     widget.gateway.removeListener(_onGatewayUpdate);
     _scrollCtrl.removeListener(_onScroll);
+    _inputCtrl.removeListener(_onInputChanged);
     _inputFocusNode.removeListener(_onInputFocusChanged);
     _pokeSub?.cancel();
     _bannerSub?.cancel();
@@ -207,6 +210,13 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     _scrollCtrl.dispose();
     _recorder.dispose();
     super.dispose();
+  }
+
+  void _onInputChanged() {
+    final hasText = _inputCtrl.text.trim().isNotEmpty;
+    if (hasText != _hasDraftText && mounted) {
+      setState(() => _hasDraftText = hasText);
+    }
   }
 
   bool get _isActivelyTyping =>
@@ -1388,7 +1398,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
             top: false,
             bottom: !_showFaceDrawer && !_showToolsDrawer,
             child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 7),
               decoration: BoxDecoration(
                 border: Border(
                   top: BorderSide(color: isDark ? Colors.white12 : Colors.black12, width: 0.6),
@@ -1398,6 +1408,9 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                 crossAxisAlignment: CrossAxisAlignment.end,
                 children: [
                   IconButton(
+                    visualDensity: VisualDensity.compact,
+                    padding: EdgeInsets.zero,
+                    constraints: const BoxConstraints(minWidth: 34, minHeight: 36),
                     icon: Icon(_voiceMode ? Icons.keyboard_outlined : Icons.mic_none_rounded),
                     onPressed: () {
                       FocusScope.of(context).unfocus();
@@ -1408,6 +1421,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                       });
                     },
                   ),
+                  const SizedBox(width: 4),
                   Expanded(
                     child: _voiceMode
                         ? GestureDetector(
@@ -1473,7 +1487,11 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                             ),
                           ),
                   ),
+                  const SizedBox(width: 4),
                   IconButton(
+                    visualDensity: VisualDensity.compact,
+                    padding: EdgeInsets.zero,
+                    constraints: const BoxConstraints(minWidth: 34, minHeight: 36),
                     icon: const Icon(Icons.emoji_emotions_outlined),
                     onPressed: () {
                       FocusScope.of(context).unfocus();
@@ -1484,20 +1502,52 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                       });
                     },
                   ),
-                  if (!_voiceMode)
-                    IconButton(
-                      icon: Icon(Icons.send_rounded, color: palette.accent),
-                      onPressed: () => _sendText(),
-                    ),
-                  IconButton(
-                    icon: const Icon(Icons.add_circle_outline),
-                    onPressed: () {
-                      FocusScope.of(context).unfocus();
-                      setState(() {
-                        _showToolsDrawer = !_showToolsDrawer;
-                        _showFaceDrawer = false;
-                      });
-                    },
+                  const SizedBox(width: 2),
+                  AnimatedSwitcher(
+                    duration: const Duration(milliseconds: 140),
+                    switchInCurve: Curves.easeOut,
+                    switchOutCurve: Curves.easeIn,
+                    transitionBuilder: (child, anim) =>
+                        FadeTransition(opacity: anim, child: ScaleTransition(scale: anim, child: child)),
+                    child: (!_voiceMode && _hasDraftText)
+                        ? Padding(
+                            key: const ValueKey('composer_send_btn'),
+                            padding: const EdgeInsets.only(bottom: 1),
+                            child: SizedBox(
+                              height: 34,
+                              child: FilledButton(
+                                style: FilledButton.styleFrom(
+                                  backgroundColor: palette.accent,
+                                  foregroundColor: Colors.white,
+                                  padding: const EdgeInsets.symmetric(horizontal: 13),
+                                  minimumSize: const Size(52, 34),
+                                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(8),
+                                  ),
+                                ),
+                                onPressed: () => _sendText(),
+                                child: const Text(
+                                  '发送',
+                                  style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
+                                ),
+                              ),
+                            ),
+                          )
+                        : IconButton(
+                            key: const ValueKey('composer_plus_btn'),
+                            visualDensity: VisualDensity.compact,
+                            padding: EdgeInsets.zero,
+                            constraints: const BoxConstraints(minWidth: 34, minHeight: 36),
+                            icon: const Icon(Icons.add_circle_outline),
+                            onPressed: () {
+                              FocusScope.of(context).unfocus();
+                              setState(() {
+                                _showToolsDrawer = !_showToolsDrawer;
+                                _showFaceDrawer = false;
+                              });
+                            },
+                          ),
                   ),
                 ],
               ),

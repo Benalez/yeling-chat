@@ -52,6 +52,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   bool _localNotifyEnabled = true;
   bool _localPermGranted = false;
   bool _iosKeepAlive = false;
+  bool _androidKeepAlive = true;
 
   @override
   void initState() {
@@ -61,6 +62,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _pairUri = _activeProfile.toPairingUri();
     _localNotifyEnabled = NotificationService.instance.enabled;
     _iosKeepAlive = NotificationService.instance.iosPersistentKeepAlive;
+    _androidKeepAlive = NotificationService.instance.androidBackgroundKeepAlive;
     _refreshLocalPerm();
     _loadRemoteSettings();
   }
@@ -73,6 +75,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       _localNotifyEnabled = NotificationService.instance.enabled;
       _localPermGranted = ok;
       _iosKeepAlive = NotificationService.instance.iosPersistentKeepAlive;
+      _androidKeepAlive = NotificationService.instance.androidBackgroundKeepAlive;
     });
   }
 
@@ -157,6 +160,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
     if (!kIsWeb && Platform.isIOS && _iosKeepAlive) {
       final soundName = NotificationService.instance.localSound == 'default' ? '默认音' : 'Calypso';
       return '后台常驻 · $soundName';
+    }
+    if (!kIsWeb && Platform.isAndroid) {
+      final soundName = NotificationService.instance.localSound == 'default' ? '默认音' : 'Calypso';
+      return _androidKeepAlive ? '后台保活 + 震动 · $soundName' : '锁屏震动 · $soundName';
     }
     if (_loadingRemote) return '同步中…';
     if (_pushSettings.barkUrl.isNotEmpty) {
@@ -550,7 +557,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               const SizedBox(height: 22),
               Center(
                 child: Text(
-                  'AstrChat · v0.5.3',
+                  'AstrChat · v0.6.0',
                   style: TextStyle(
                     fontSize: 12,
                     color: cs.onSurface.withValues(alpha: 0.4),
@@ -918,9 +925,12 @@ class _NotificationSettingsPageState extends State<_NotificationSettingsPage> {
   late bool _localPermGranted;
   late String _localSound;
   late bool _iosKeepAlive;
+  late bool _androidKeepAlive;
+  bool _androidBatteryIgnored = true;
   bool _saving = false;
 
   bool get _isIos => !kIsWeb && Platform.isIOS;
+  bool get _isAndroid => !kIsWeb && Platform.isAndroid;
 
   @override
   void initState() {
@@ -940,6 +950,16 @@ class _NotificationSettingsPageState extends State<_NotificationSettingsPage> {
     _localPermGranted = widget.initialPermGranted;
     _localSound = NotificationService.instance.localSound == 'default' ? 'default' : 'calypso';
     _iosKeepAlive = NotificationService.instance.iosPersistentKeepAlive;
+    _androidKeepAlive = NotificationService.instance.androidBackgroundKeepAlive;
+    if (_isAndroid) {
+      _refreshAndroidBatteryStatus();
+    }
+  }
+
+  Future<void> _refreshAndroidBatteryStatus() async {
+    final ignored = await NotificationService.instance.isAndroidBatteryOptimizationIgnored();
+    if (!mounted) return;
+    setState(() => _androidBatteryIgnored = ignored);
   }
 
   @override
@@ -1195,6 +1215,83 @@ class _NotificationSettingsPageState extends State<_NotificationSettingsPage> {
                               ),
                             );
                           },
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+              if (_isAndroid) ...[
+                const _SettingsSectionHeader('Android 后台保活与锁屏震动'),
+                Card(
+                  margin: EdgeInsets.zero,
+                  color: _androidKeepAlive ? cs.primaryContainer.withValues(alpha: 0.28) : null,
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(14, 6, 14, 14),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        SwitchListTile(
+                          contentPadding: EdgeInsets.zero,
+                          title: const Text(
+                            '后台消息守护服务（防杀后台断连）',
+                            style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
+                          ),
+                          subtitle: Text(
+                            _androidKeepAlive
+                                ? '已开启：切出 App 或锁屏时持续保持 WebSocket 连接，来消息触发响铃 + 震动 + 锁屏亮屏横幅'
+                                : '已关闭：切出 App 后系统可能暂停网络连接，导致漏收消息通知',
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: cs.onSurface.withValues(alpha: 0.72),
+                            ),
+                          ),
+                          value: _androidKeepAlive,
+                          onChanged: (v) async {
+                            final messenger = ScaffoldMessenger.of(context);
+                            final ok = await NotificationService.instance.setAndroidBackgroundKeepAlive(v);
+                            final perm = await NotificationService.instance.isPermissionGranted();
+                            widget.gateway.syncBackgroundKeepAliveState();
+                            if (!mounted) return;
+                            setState(() {
+                              _androidKeepAlive = v;
+                              _localNotifyEnabled = NotificationService.instance.enabled;
+                              _localPermGranted = perm;
+                            });
+                            messenger.showSnackBar(
+                              SnackBar(
+                                content: Text(
+                                  v
+                                      ? (ok ? '已启动 Android 后台保活守护服务' : '已开启配置，请确保已授予通知权限')
+                                      : '已停止后台保活守护服务',
+                                ),
+                              ),
+                            );
+                          },
+                        ),
+                        const SizedBox(height: 6),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: OutlinedButton.icon(
+                                onPressed: () async {
+                                  await NotificationService.instance
+                                      .requestIgnoreAndroidBatteryOptimization();
+                                  await Future<void>.delayed(const Duration(milliseconds: 600));
+                                  await _refreshAndroidBatteryStatus();
+                                },
+                                icon: Icon(
+                                  _androidBatteryIgnored
+                                      ? Icons.verified_outlined
+                                      : Icons.battery_saver_rounded,
+                                  size: 18,
+                                ),
+                                label: Text(
+                                  _androidBatteryIgnored ? '电池优化已放行' : '加入电池白名单（防杀后台）',
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
                       ],
                     ),

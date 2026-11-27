@@ -5,10 +5,12 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:qr_flutter/qr_flutter.dart';
 
 import '../models/server_profile.dart';
 import '../services/gateway_client.dart';
 import '../services/miband_health_parser.dart';
+import '../services/xiaomi_health_service.dart';
 
 /// Unified wearable health sync screen supporting:
 /// - Android Xiaomi Smart Band (小米运动健康 Mi Fitness / Zepp Life / Gadgetbridge /
@@ -53,11 +55,14 @@ class _HealthSyncScreenState extends State<HealthSyncScreen> {
   void initState() {
     super.initState();
     _health = widget.initialHealth;
+    XiaomiHealthService.instance.addListener(_onXiaomiChanged);
+    XiaomiHealthService.instance.init();
     _refreshAll();
   }
 
   @override
   void dispose() {
+    XiaomiHealthService.instance.removeListener(_onXiaomiChanged);
     _stepsCtrl.dispose();
     _hrCtrl.dispose();
     _rhrCtrl.dispose();
@@ -66,6 +71,11 @@ class _HealthSyncScreenState extends State<HealthSyncScreen> {
     _stressCtrl.dispose();
     _kcalCtrl.dispose();
     super.dispose();
+  }
+
+  void _onXiaomiChanged() {
+    if (!mounted) return;
+    setState(() {});
   }
 
   Future<void> _refreshAll() async {
@@ -701,6 +711,220 @@ class _HealthSyncScreenState extends State<HealthSyncScreen> {
     );
   }
 
+  Future<void> _syncXiaomiCloudNow() async {
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      final snap = await XiaomiHealthService.instance.syncNow(
+        pushToGateway: true,
+        reportHealth: widget.gateway.reportHealth,
+      );
+      if (!mounted) return;
+      final latest = await widget.gateway.fetchLatestHealth();
+      if (!mounted) return;
+      setState(() {
+        if (latest != null) _health = latest;
+      });
+      final latestDay = snap?.latestDay;
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text(
+            latestDay != null
+                ? '已从小美/小米云端同步 ${latestDay.day} 健康数据到网关'
+                : '已连接小米云端，暂未查到近期运动健康汇总记录',
+          ),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      messenger.showSnackBar(SnackBar(content: Text('小米云端同步失败：$e')));
+    }
+  }
+
+  Widget _buildXiaomiCloudSyncCard() {
+    final cs = Theme.of(context).colorScheme;
+    final xm = XiaomiHealthService.instance;
+    final state = xm.loginState;
+    final session = xm.activeQrSession;
+    final snap = xm.snapshot;
+    final latestDay = snap?.latestDay;
+
+    return Card(
+      margin: EdgeInsets.zero,
+      color: xm.isBound ? cs.primaryContainer.withValues(alpha: 0.24) : null,
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(Icons.qr_code_scanner_rounded, color: cs.primary, size: 20),
+                const SizedBox(width: 8),
+                const Expanded(
+                  child: Text(
+                    '小米运动健康云端直连（方式 A · Android / iOS 通用）',
+                    style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
+                  ),
+                ),
+                Chip(
+                  visualDensity: VisualDensity.compact,
+                  label: Text(
+                    xm.isBound ? '已绑定' : '未绑定',
+                    style: const TextStyle(fontSize: 11.5),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            Text(
+              'App 内直接扫码绑定小米账号并从小米运动健康云端拉取每日步数、睡眠、心率、血氧，自动同步给 AI 伙伴（凭证仅保存在本机）。',
+              style: TextStyle(fontSize: 12.5, color: cs.onSurface.withValues(alpha: 0.68)),
+            ),
+            if (xm.statusMessage.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                decoration: BoxDecoration(
+                  color: (state == XiaomiLoginState.error ? cs.error : cs.primary)
+                      .withValues(alpha: 0.08),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Text(
+                  xm.statusMessage,
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: state == XiaomiLoginState.error ? cs.error : cs.onSurface,
+                  ),
+                ),
+              ),
+            ],
+            if (state == XiaomiLoginState.waitingScan && session != null) ...[
+              const SizedBox(height: 12),
+              Center(
+                child: Column(
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: Colors.white,
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: Colors.black12),
+                      ),
+                      child: Image.network(
+                        session.qrImageUrl,
+                        width: 176,
+                        height: 176,
+                        fit: BoxFit.contain,
+                        errorBuilder: (_, __, ___) => session.loginUrl.isNotEmpty
+                            ? QrImageView(
+                                data: session.loginUrl,
+                                version: QrVersions.auto,
+                                size: 176,
+                              )
+                            : const SizedBox(
+                                width: 176,
+                                height: 176,
+                                child: Center(child: Icon(Icons.qr_code_2, size: 64)),
+                              ),
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      alignment: WrapAlignment.center,
+                      children: [
+                        if (session.loginUrl.isNotEmpty)
+                          OutlinedButton.icon(
+                            onPressed: () =>
+                                _copyText(session.loginUrl, '已复制小米扫码授权链接，可在浏览器打开登录'),
+                            icon: const Icon(Icons.link, size: 16),
+                            label: const Text('复制授权链接'),
+                          ),
+                        TextButton(
+                          onPressed: xm.cancelQrLogin,
+                          child: const Text('取消扫码'),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ],
+            if (latestDay != null) ...[
+              const SizedBox(height: 10),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: cs.surfaceContainerHighest.withValues(alpha: 0.45),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Text(
+                  snap!.summary,
+                  style: const TextStyle(fontSize: 12.5, height: 1.45),
+                ),
+              ),
+            ],
+            const SizedBox(height: 12),
+            if (!xm.isBound)
+              SizedBox(
+                width: double.infinity,
+                child: FilledButton.icon(
+                  onPressed: (state == XiaomiLoginState.requestingQr ||
+                          state == XiaomiLoginState.exchangingToken)
+                      ? null
+                      : () => xm.startQrLogin(reportHealth: widget.gateway.reportHealth),
+                  icon: (state == XiaomiLoginState.requestingQr ||
+                          state == XiaomiLoginState.exchangingToken)
+                      ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.qr_code_2_rounded, size: 18),
+                  label: Text(
+                    state == XiaomiLoginState.waitingScan
+                        ? '刷新小米登录二维码'
+                        : '扫码绑定小米账号（自动同步）',
+                  ),
+                ),
+              )
+            else
+              Row(
+                children: [
+                  Expanded(
+                    child: FilledButton.icon(
+                      onPressed: xm.isSyncing ? null : _syncXiaomiCloudNow,
+                      icon: xm.isSyncing
+                          ? const SizedBox(
+                              width: 16,
+                              height: 16,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(Icons.cloud_sync_outlined, size: 18),
+                      label: Text(xm.isSyncing ? '同步中…' : '立即云端同步并上报'),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  OutlinedButton(
+                    onPressed: () async {
+                      final messenger = ScaffoldMessenger.of(context);
+                      await xm.logout();
+                      if (!mounted) return;
+                      messenger.showSnackBar(const SnackBar(content: Text('已解绑小米账号')));
+                    },
+                    child: const Text('解绑'),
+                  ),
+                ],
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -712,6 +936,8 @@ class _HealthSyncScreenState extends State<HealthSyncScreen> {
             padding: const EdgeInsets.all(16),
             children: [
               _buildHealthSummaryCard(),
+              const SizedBox(height: 12),
+              _buildXiaomiCloudSyncCard(),
               const SizedBox(height: 12),
               if (_isIos) ...[
                 _buildAppleWatchCard(),

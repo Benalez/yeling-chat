@@ -20,6 +20,7 @@ import 'local_store.dart';
 import 'notification_service.dart';
 import 'pinned_http_client.dart';
 import 'sticker_intent.dart';
+import 'xiaomi_health_service.dart';
 
 class GatewayCheckResult {
   const GatewayCheckResult({
@@ -91,6 +92,7 @@ class GatewayClient extends ChangeNotifier {
 
   bool get isDemoMode => _profile?.isDemo == true;
   bool get _isIos => !kIsWeb && Platform.isIOS;
+  bool get _isAndroid => !kIsWeb && Platform.isAndroid;
   bool get _isMobile => !kIsWeb && (Platform.isIOS || Platform.isAndroid);
 
   final List<ChatMessage> _messages = [];
@@ -420,6 +422,8 @@ class GatewayClient extends ChangeNotifier {
   }
 
   bool get _iosKeepAliveActive => _isIos && NotificationService.instance.iosPersistentKeepAlive;
+  bool get _androidKeepAliveActive =>
+      _isAndroid && NotificationService.instance.androidBackgroundKeepAlive;
 
   void _sendPresenceFrame(bool foreground) {
     final ws = _ws;
@@ -537,7 +541,7 @@ class GatewayClient extends ChangeNotifier {
 
     _backgroundedAt ??= DateTime.now();
     _restartPingTimer();
-    if (_isIos) {
+    if (_isIos || _androidKeepAliveActive) {
       unawaited(AstrchatNotifier.beginBackgroundKeepAlive());
     }
   }
@@ -559,6 +563,9 @@ class GatewayClient extends ChangeNotifier {
   Future<void> _connectAndSync() async {
     if (_disposed || _profile == null || _manualDisconnect) return;
     _ensureHttpClient();
+    if (_androidKeepAliveActive) {
+      unawaited(AstrchatNotifier.beginBackgroundKeepAlive());
+    }
     await syncMessages();
     await syncStickers();
     _openWebSocket();
@@ -647,6 +654,7 @@ class GatewayClient extends ChangeNotifier {
         } else if (serverSeq > 0 && latestSeqId > 0 && serverSeq < latestSeqId) {
           unawaited(_recoverFromServerSeqReset());
         }
+        unawaited(XiaomiHealthService.instance.autoSyncIfDue(reportHealth));
         notifyListeners();
       } else if (type == 'profile_updated' && data is Map<String, dynamic>) {
         _applyRemoteProfileMeta(data);
@@ -675,13 +683,14 @@ class GatewayClient extends ChangeNotifier {
           if (_isForeground && msg.seqId > lastReadSeqId) {
             markRead(msg.seqId);
           }
-          // When iOS Persistent Keep-Alive is ON -> App stays alive in background and
-          // delivers its own native notification (Calypso chime, 0 Bark flash), then ACKs
-          // `local_notified` so the gateway cancels Bark.
-          // When OFF -> If remote push (Bark/ntfy) is configured on mobile, let Bark handle it.
-          final keepAliveHandlesBg = !_isForeground && _iosKeepAliveActive;
+          // On Android: deliver local vibrating lock-screen notification (Calypso sound) regardless
+          // of whether iOS Bark is configured on the shared gateway room.
+          // On iOS: when Persistent Keep-Alive is ON -> deliver local + send `local_notified` to cancel Bark.
+          // When iOS Keep-Alive is OFF -> let Bark handle background pushes if configured.
+          final keepAliveHandlesBg =
+              !_isForeground && (_iosKeepAliveActive || _androidKeepAliveActive);
           final remoteHandlesMobileBg =
-              !_isForeground && pushConfigured && !isDemoMode && _isMobile && !_iosKeepAliveActive;
+              !_isForeground && pushConfigured && !isDemoMode && _isIos && !_iosKeepAliveActive;
           if ((_isForeground && isProactive) ||
               keepAliveHandlesBg ||
               (!_isForeground && !remoteHandlesMobileBg)) {
@@ -694,7 +703,7 @@ class GatewayClient extends ChangeNotifier {
                     emitInAppBanner: _isForeground && isProactive,
                   )
                   .then((shown) {
-                    if (shown && !_isForeground && msg.seqId > 0 && !isDemoMode) {
+                    if (shown && !_isForeground && _isIos && msg.seqId > 0 && !isDemoMode) {
                       try {
                         _ws?.sink.add(jsonEncode({'type': 'local_notified', 'seq_id': msg.seqId}));
                       } catch (_) {}
@@ -724,8 +733,8 @@ class GatewayClient extends ChangeNotifier {
         final sender = (data['sender_name'] ?? _profile?.botName ?? 'AI 伙伴').toString();
         _pokeController.add('$sender 戳了戳你');
         final remoteHandlesMobileBg =
-            !_isForeground && pushConfigured && !isDemoMode && _isMobile && !_iosKeepAliveActive;
-        if (!_isForeground && (_iosKeepAliveActive || !remoteHandlesMobileBg)) {
+            !_isForeground && pushConfigured && !isDemoMode && _isIos && !_iosKeepAliveActive;
+        if (!_isForeground && (_iosKeepAliveActive || _androidKeepAliveActive || !remoteHandlesMobileBg)) {
           unawaited(
             NotificationService.instance.showNotification(
               title: sender,

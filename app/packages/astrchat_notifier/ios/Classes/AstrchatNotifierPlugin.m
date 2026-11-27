@@ -243,6 +243,26 @@ static NSString *const kPersistentBgKey = @"astrchat_ios_persistent_bg_keepalive
         return;
     }
 
+    if ([@"setAndroidBackgroundKeepAlive" isEqualToString:call.method]) {
+        result(@NO);
+        return;
+    }
+
+    if ([@"isAndroidBackgroundKeepAliveActive" isEqualToString:call.method]) {
+        result(@NO);
+        return;
+    }
+
+    if ([@"isAndroidBatteryOptimizationIgnored" isEqualToString:call.method]) {
+        result(@YES);
+        return;
+    }
+
+    if ([@"requestIgnoreAndroidBatteryOptimization" isEqualToString:call.method]) {
+        result(@NO);
+        return;
+    }
+
     if ([@"getAndroidHealthEnv" isEqualToString:call.method]) {
         result(@{@"available": @NO});
         return;

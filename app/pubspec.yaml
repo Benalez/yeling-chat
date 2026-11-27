@@ -1,7 +1,7 @@
 name: yeling_chat
 description: AstrChat 通用自托管 AI 伙伴客户端（iOS 优先，支持 Cloudflare Workers 云网关、本地网关、多角色与自定义快捷指令）
 publish_to: "none"
-version: 0.5.3+8
+version: 0.6.0+9
 
 environment:
   sdk: ">=3.4.0 <4.0.0"

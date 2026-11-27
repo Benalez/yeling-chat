@@ -31,6 +31,7 @@ class NotificationService {
   static const _previewKey = 'astrchat_local_notify_preview_v1';
   static const _soundKey = 'astrchat_local_notify_sound_v1';
   static const _iosKeepAliveKey = 'astrchat_ios_persistent_keepalive_v1';
+  static const _androidKeepAliveKey = 'astrchat_android_bg_keepalive_v1';
 
   final StreamController<InAppBannerNotice> _bannerController =
       StreamController<InAppBannerNotice>.broadcast();
@@ -43,9 +44,11 @@ class NotificationService {
   bool showPreview = true;
   String localSound = 'calypso';
   bool iosPersistentKeepAlive = false;
+  bool androidBackgroundKeepAlive = true;
   int _nextId = 1000;
 
   bool get isIos => !kIsWeb && Platform.isIOS;
+  bool get isAndroid => !kIsWeb && Platform.isAndroid;
 
   bool get isMobile => !kIsWeb && (Platform.isAndroid || Platform.isIOS);
   bool get isDesktop => !kIsWeb && (Platform.isWindows || Platform.isMacOS || Platform.isLinux);
@@ -69,10 +72,13 @@ class NotificationService {
       showPreview = prefs.getBool(_previewKey) ?? true;
       localSound = prefs.getString(_soundKey) ?? 'calypso';
       iosPersistentKeepAlive = prefs.getBool(_iosKeepAliveKey) ?? false;
+      androidBackgroundKeepAlive = prefs.getBool(_androidKeepAliveKey) ?? true;
     } catch (_) {}
 
     if (isIos) {
       unawaited(AstrchatNotifier.setPersistentBackgroundKeepAlive(iosPersistentKeepAlive));
+    } else if (isAndroid) {
+      unawaited(AstrchatNotifier.setAndroidBackgroundKeepAlive(androidBackgroundKeepAlive));
     }
 
     if (isDesktop) {
@@ -130,6 +136,35 @@ class NotificationService {
       await requestPermission();
     }
     return AstrchatNotifier.setPersistentBackgroundKeepAlive(value);
+  }
+
+  /// Toggles Android foreground keep-alive service so WebSocket and sound/vibration notifications
+  /// stay reliable after minimizing the app or locking the screen.
+  Future<bool> setAndroidBackgroundKeepAlive(bool value) async {
+    await init();
+    androidBackgroundKeepAlive = value;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(_androidKeepAliveKey, value);
+    } catch (_) {}
+    if (value && !enabled) {
+      await setEnabled(true);
+    }
+    if (!isAndroid) return true;
+    if (value) {
+      await requestPermission();
+    }
+    return AstrchatNotifier.setAndroidBackgroundKeepAlive(value);
+  }
+
+  Future<bool> isAndroidBatteryOptimizationIgnored() async {
+    if (!isAndroid) return true;
+    return AstrchatNotifier.isAndroidBatteryOptimizationIgnored();
+  }
+
+  Future<bool> requestIgnoreAndroidBatteryOptimization() async {
+    if (!isAndroid) return false;
+    return AstrchatNotifier.requestIgnoreAndroidBatteryOptimization();
   }
 
   Future<bool> isPermissionGranted() async {

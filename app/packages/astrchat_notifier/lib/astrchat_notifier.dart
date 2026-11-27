@@ -52,6 +52,44 @@ class AstrchatNotifier {
     }
   }
 
+  static Future<bool> setAndroidBackgroundKeepAlive(bool enabled) async {
+    try {
+      final ok = await _channel.invokeMethod<bool>('setAndroidBackgroundKeepAlive', {
+        'enabled': enabled,
+      });
+      return ok == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<bool> isAndroidBackgroundKeepAliveActive() async {
+    try {
+      final active = await _channel.invokeMethod<bool>('isAndroidBackgroundKeepAliveActive');
+      return active == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<bool> isAndroidBatteryOptimizationIgnored() async {
+    try {
+      final ignored = await _channel.invokeMethod<bool>('isAndroidBatteryOptimizationIgnored');
+      return ignored == true;
+    } catch (_) {
+      return true;
+    }
+  }
+
+  static Future<bool> requestIgnoreAndroidBatteryOptimization() async {
+    try {
+      final opened = await _channel.invokeMethod<bool>('requestIgnoreAndroidBatteryOptimization');
+      return opened == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   static Future<Map<String, dynamic>> getAndroidHealthEnv() async {
     try {
       final raw = await _channel.invokeMethod<dynamic>('getAndroidHealthEnv');

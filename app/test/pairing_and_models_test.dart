@@ -14,6 +14,7 @@ import 'package:yeling_chat/screens/chat_screen.dart';
 import 'package:yeling_chat/services/face_catalog.dart';
 import 'package:yeling_chat/services/miband_health_parser.dart';
 import 'package:yeling_chat/services/sticker_intent.dart';
+import 'package:yeling_chat/services/xiaomi_health_service.dart';
 import 'package:yeling_chat/widgets/message_bubble.dart';
 import 'package:yeling_chat/widgets/yeling_avatar.dart';
 
@@ -371,5 +372,83 @@ void main() {
     ]);
     expect(isAnimatedImageBytes(staticPng), isFalse);
     expect(isAnimatedImageBytes(apng), isTrue);
+  });
+
+  test('XiaomiMiCrypto matches mi-fitness 0.2.0 RC4/SHA1 signing and decryption', () {
+    const ssec = 'MDEyMzQ1Njc4OWFiY2RlZg==';
+    const nonce = 'QUJDREVGR0gByv4A';
+    expect(
+      XiaomiMiCrypto.computeSignedNonce(ssec, nonce),
+      '6JjwF3FrBTPibYmLgqAJeNy59fbByU7+O8Qxv5IbBnc=',
+    );
+
+    final encrypted = XiaomiMiCrypto.buildEncryptedParamsWithNonce(
+      method: 'GET',
+      urlPath: '/app/v1/data/get_aggregated_fitness_data_by_time',
+      ssecurity: ssec,
+      nonce: nonce,
+      params: const {
+        'key': 'steps',
+        'tag': 'daily_report',
+        'start_time': 1700000000,
+        'end_time': 1700086400,
+        'limit': 15,
+      },
+    );
+    expect(
+      encrypted['data'],
+      'MJlPz7YOeT7KpmQIAb+mYhWIwoo1M8srLkn9wXwb+3lBw+IjiSguciS9ePbW3JFHyuM+sjVQ1+OXuGjqeOm/Tknb1rJRj0WND7E290ElB0lKiln5ZDJbGWycQ7Jn',
+    );
+    expect(
+      encrypted['rc4_hash__'],
+      '438w94d832xR2B4tzDHmxhntcLAIvSsCyg4mrQ==',
+    );
+    expect(
+      encrypted['signature'],
+      'QFWbeNwRwAbj/rxI4TqCXy22SGU=',
+    );
+    expect(encrypted['_nonce'], nonce);
+
+    final decrypted = XiaomiMiCrypto.decryptResponse(
+      ssec,
+      nonce,
+      'MJlHxatJYSaJ/iMKF+7/LBXLn9Mtdc4+Jnro930KqSxo6r1y',
+    );
+    expect(decrypted, {
+      'code': 0,
+      'result': {'data_list': <dynamic>[]},
+    });
+  });
+
+  test('XiaomiDayRecord converts daily metrics to gateway health payload', () {
+    const record = XiaomiDayRecord(
+      day: '2026-11-27',
+      isToday: true,
+      steps: 8640,
+      distanceM: 6150,
+      activityCalories: 310,
+      sleepMinutes: 450,
+      deepMinutes: 105,
+      remMinutes: 90,
+      avgHr: 74,
+      restingHr: 59,
+      intensityMinutes: 42,
+      standCount: 11,
+      spo2Avg: 98,
+    );
+    final payload = record.toGatewayHealthPayload();
+    expect(payload['source'], 'xiaomi_health_cloud');
+    expect(payload['recorded_at'], '2026-11-27');
+    expect(payload['steps'], 8640);
+    expect(payload['distance_km'], 6.15);
+    expect(payload['sleep_hours'], 7.5);
+    expect(payload['sleep_deep_hours'], 1.75);
+    expect(payload['sleep_rem_hours'], 1.5);
+    expect(payload['latest_bpm'], 74);
+    expect(payload['resting_bpm'], 59);
+    expect(payload['blood_oxygen'], 98);
+    expect(payload['active_energy_kcal'], 310);
+    expect(payload['exercise_minutes'], 42);
+    expect(payload['stand_count'], 11);
   });
 }
