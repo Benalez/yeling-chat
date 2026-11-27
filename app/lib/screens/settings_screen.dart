@@ -51,6 +51,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Map<String, dynamic>? _latestHealth;
   bool _localNotifyEnabled = true;
   bool _localPermGranted = false;
+  bool _iosKeepAlive = false;
 
   @override
   void initState() {
@@ -59,6 +60,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _profiles = List<ServerProfile>.of(widget.profiles);
     _pairUri = _activeProfile.toPairingUri();
     _localNotifyEnabled = NotificationService.instance.enabled;
+    _iosKeepAlive = NotificationService.instance.iosPersistentKeepAlive;
     _refreshLocalPerm();
     _loadRemoteSettings();
   }
@@ -70,6 +72,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     setState(() {
       _localNotifyEnabled = NotificationService.instance.enabled;
       _localPermGranted = ok;
+      _iosKeepAlive = NotificationService.instance.iosPersistentKeepAlive;
     });
   }
 
@@ -151,6 +154,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   String _pushSummary() {
+    if (!kIsWeb && Platform.isIOS && _iosKeepAlive) {
+      final soundName = NotificationService.instance.localSound == 'default' ? '默认音' : 'Calypso';
+      return '后台常驻 · $soundName';
+    }
     if (_loadingRemote) return '同步中…';
     if (_pushSettings.barkUrl.isNotEmpty) {
       final sound = _pushSettings.barkSound.isNotEmpty ? ' · ${_pushSettings.barkSound}' : '';
@@ -543,7 +550,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               const SizedBox(height: 22),
               Center(
                 child: Text(
-                  'AstrChat · v0.5.2',
+                  'AstrChat · v0.5.3',
                   style: TextStyle(
                     fontSize: 12,
                     color: cs.onSurface.withValues(alpha: 0.4),
@@ -910,6 +917,7 @@ class _NotificationSettingsPageState extends State<_NotificationSettingsPage> {
   late bool _localNotifyEnabled;
   late bool _localPermGranted;
   late String _localSound;
+  late bool _iosKeepAlive;
   bool _saving = false;
 
   bool get _isIos => !kIsWeb && Platform.isIOS;
@@ -931,6 +939,7 @@ class _NotificationSettingsPageState extends State<_NotificationSettingsPage> {
     _localNotifyEnabled = widget.initialLocalEnabled;
     _localPermGranted = widget.initialPermGranted;
     _localSound = NotificationService.instance.localSound == 'default' ? 'default' : 'calypso';
+    _iosKeepAlive = NotificationService.instance.iosPersistentKeepAlive;
   }
 
   @override
@@ -1137,8 +1146,64 @@ class _NotificationSettingsPageState extends State<_NotificationSettingsPage> {
           child: ListView(
             padding: const EdgeInsets.fromLTRB(16, 10, 16, 28),
             children: [
+              if (_isIos) ...[
+                const _SettingsSectionHeader('iOS 后台运行与推送模式'),
+                Card(
+                  margin: EdgeInsets.zero,
+                  color: _iosKeepAlive ? cs.primaryContainer.withValues(alpha: 0.34) : null,
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(14, 6, 14, 10),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        SwitchListTile(
+                          contentPadding: EdgeInsets.zero,
+                          title: const Text(
+                            '软件后台常驻推送（不用 Bark）',
+                            style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
+                          ),
+                          subtitle: Text(
+                            _iosKeepAlive
+                                ? '已开启：App 常驻后台，直接用本机通知与 Calypso 铃声（点通知直达聊天，不经过 Bark；退后台自动降频省电）'
+                                : '已关闭：当前使用下方 Bark 推送（最省电，打开即可切换为软件自身推送）',
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: cs.onSurface.withValues(alpha: 0.72),
+                            ),
+                          ),
+                          value: _iosKeepAlive,
+                          onChanged: (v) async {
+                            final messenger = ScaffoldMessenger.of(context);
+                            final ok = await NotificationService.instance.setIosPersistentKeepAlive(v);
+                            final perm = await NotificationService.instance.isPermissionGranted();
+                            widget.gateway.syncBackgroundKeepAliveState();
+                            if (!mounted) return;
+                            setState(() {
+                              _iosKeepAlive = v;
+                              _localNotifyEnabled = NotificationService.instance.enabled;
+                              _localPermGranted = perm;
+                            });
+                            messenger.showSnackBar(
+                              SnackBar(
+                                content: Text(
+                                  v
+                                      ? (ok
+                                          ? '已开启后台常驻：将使用软件自身推送与铃声（请勿手动划掉 App 后台）'
+                                          : '已开启开关，但未找到保活音频资源')
+                                      : '已关闭后台常驻：已切回 Bark 省电推送',
+                                ),
+                              ),
+                            );
+                          },
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+
               // Card 1: Local Notifications
-              const _SettingsSectionHeader('本机通知'),
+              const _SettingsSectionHeader('本机通知与铃声'),
               Card(
                 margin: EdgeInsets.zero,
                 child: Padding(
@@ -1171,12 +1236,12 @@ class _NotificationSettingsPageState extends State<_NotificationSettingsPage> {
                         key: ValueKey('local_sound_$_localSound'),
                         initialValue: _localSound,
                         decoration: const InputDecoration(
-                          labelText: '本机通知铃声（30秒内切后台直接由软件响铃）',
+                          labelText: '本机通知铃声',
                           isDense: true,
                           border: OutlineInputBorder(),
                         ),
                         items: const [
-                          DropdownMenuItem(value: 'calypso', child: Text('Calypso（与 Bark 统一）')),
+                          DropdownMenuItem(value: 'calypso', child: Text('Calypso（内置轻快铃声）')),
                           DropdownMenuItem(value: 'default', child: Text('系统默认提示音')),
                         ],
                         onChanged: (v) async {
@@ -1238,70 +1303,120 @@ class _NotificationSettingsPageState extends State<_NotificationSettingsPage> {
               ),
 
               // Card 2: Offline Push (Platform-tailored)
-              const _SettingsSectionHeader('离线锁屏推送'),
+              _SettingsSectionHeader(
+                _isIos && _iosKeepAlive ? '离线推送（Bark 已暂停 · 仅作备用）' : '离线锁屏推送',
+              ),
               Card(
                 margin: EdgeInsets.zero,
                 child: Padding(
                   padding: const EdgeInsets.all(14),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        _isIos
-                            ? '退出 App 或锁屏时由云网关通过 Bark 推送到系统通知栏。'
-                            : '退出 App 或锁屏时由云网关通过 ntfy / Webhook 实时唤醒。',
-                        style: TextStyle(
-                          fontSize: 12.5,
-                          color: cs.onSurface.withValues(alpha: 0.65),
-                        ),
-                      ),
-                      const SizedBox(height: 12),
-                      if (_isIos) _buildBarkFields() else _buildNtfyFields(),
-                      const SizedBox(height: 6),
-                      Theme(
-                        data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
-                        child: ExpansionTile(
-                          tilePadding: EdgeInsets.zero,
-                          childrenPadding: const EdgeInsets.only(top: 6, bottom: 6),
-                          initiallyExpanded: _isIos ? hasOtherOnIos : hasOtherOnNonIos,
-                          title: Text(
-                            _isIos ? '更多渠道（ntfy / Webhook）' : '更多渠道（iOS Bark / Webhook）',
-                            style: TextStyle(
-                              fontSize: 13.5,
-                              color: cs.onSurface.withValues(alpha: 0.72),
+                  child: _isIos && _iosKeepAlive
+                      ? Theme(
+                          data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
+                          child: ExpansionTile(
+                            tilePadding: EdgeInsets.zero,
+                            childrenPadding: const EdgeInsets.only(top: 10),
+                            title: const Text(
+                              'Bark 备用通道（当前由软件自身推送）',
+                              style: TextStyle(fontSize: 14, fontWeight: FontWeight.w500),
                             ),
+                            subtitle: Text(
+                              '关闭上方「软件后台常驻推送」后将自动切回 Bark；点此可查看或修改配置',
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: cs.onSurface.withValues(alpha: 0.62),
+                              ),
+                            ),
+                            children: [
+                              _buildBarkFields(),
+                              const SizedBox(height: 10),
+                              _buildNtfyFields(),
+                              const SizedBox(height: 10),
+                              _buildWebhookField(),
+                              SwitchListTile(
+                                contentPadding: EdgeInsets.zero,
+                                title: const Text('锁屏显示消息内容预览', style: TextStyle(fontSize: 14)),
+                                value: _notifyPreview,
+                                onChanged: (v) => setState(() => _notifyPreview = v),
+                              ),
+                              const SizedBox(height: 6),
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: FilledButton(
+                                      onPressed: _saving ? null : _save,
+                                      child: Text(_saving ? '保存中…' : '保存推送配置'),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 10),
+                                  OutlinedButton(
+                                    onPressed: _testRemotePush,
+                                    child: const Text('测试 Bark'),
+                                  ),
+                                ],
+                              ),
+                            ],
                           ),
+                        )
+                      : Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            if (_isIos) _buildNtfyFields() else _buildBarkFields(),
-                            const SizedBox(height: 10),
-                            _buildWebhookField(),
+                            Text(
+                              _isIos
+                                  ? '关闭后台常驻时，退出 App 或锁屏由云网关通过 Bark 推送到系统通知栏。'
+                                  : '退出 App 或锁屏时由云网关通过 ntfy / Webhook 实时唤醒。',
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                color: cs.onSurface.withValues(alpha: 0.65),
+                              ),
+                            ),
+                            const SizedBox(height: 12),
+                            if (_isIos) _buildBarkFields() else _buildNtfyFields(),
+                            const SizedBox(height: 6),
+                            Theme(
+                              data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
+                              child: ExpansionTile(
+                                tilePadding: EdgeInsets.zero,
+                                childrenPadding: const EdgeInsets.only(top: 6, bottom: 6),
+                                initiallyExpanded: _isIos ? hasOtherOnIos : hasOtherOnNonIos,
+                                title: Text(
+                                  _isIos ? '更多渠道（ntfy / Webhook）' : '更多渠道（iOS Bark / Webhook）',
+                                  style: TextStyle(
+                                    fontSize: 13.5,
+                                    color: cs.onSurface.withValues(alpha: 0.72),
+                                  ),
+                                ),
+                                children: [
+                                  if (_isIos) _buildNtfyFields() else _buildBarkFields(),
+                                  const SizedBox(height: 10),
+                                  _buildWebhookField(),
+                                ],
+                              ),
+                            ),
+                            SwitchListTile(
+                              contentPadding: EdgeInsets.zero,
+                              title: const Text('锁屏显示消息内容预览', style: TextStyle(fontSize: 14)),
+                              value: _notifyPreview,
+                              onChanged: (v) => setState(() => _notifyPreview = v),
+                            ),
+                            const SizedBox(height: 6),
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: FilledButton(
+                                    onPressed: _saving ? null : _save,
+                                    child: Text(_saving ? '保存中…' : '保存推送配置'),
+                                  ),
+                                ),
+                                const SizedBox(width: 10),
+                                OutlinedButton(
+                                  onPressed: _testRemotePush,
+                                  child: const Text('测试推送'),
+                                ),
+                              ],
+                            ),
                           ],
                         ),
-                      ),
-                      SwitchListTile(
-                        contentPadding: EdgeInsets.zero,
-                        title: const Text('锁屏显示消息内容预览', style: TextStyle(fontSize: 14)),
-                        value: _notifyPreview,
-                        onChanged: (v) => setState(() => _notifyPreview = v),
-                      ),
-                      const SizedBox(height: 6),
-                      Row(
-                        children: [
-                          Expanded(
-                            child: FilledButton(
-                              onPressed: _saving ? null : _save,
-                              child: Text(_saving ? '保存中…' : '保存推送配置'),
-                            ),
-                          ),
-                          const SizedBox(width: 10),
-                          OutlinedButton(
-                            onPressed: _testRemotePush,
-                            child: const Text('测试推送'),
-                          ),
-                        ],
-                      ),
-                    ],
-                  ),
                 ),
               ),
             ],

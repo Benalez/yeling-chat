@@ -468,9 +468,11 @@ describe("ChatRoomDO end-to-end gateway", () => {
     );
     expect(badRes.status).toBe(403);
 
-    // Local-first handoff: backgrounded client ACKs local_notified -> cancels redundant Bark alarm
+    // Local-first handoff with bg_keepalive=1:
+    // - extends grace & cancels Bark on `local_notified`
+    // - suppresses Bark on `bridge_poke` while live background keep-alive client is connected
     await room.fetch(
-      new Request("https://chat.example.com/ws?foreground=0", {
+      new Request("https://chat.example.com/ws?foreground=0&bg_keepalive=1", {
         headers: { ...authHeaders, Upgrade: "websocket" },
       })
     );
@@ -481,6 +483,12 @@ describe("ChatRoomDO end-to-end gateway", () => {
       })
     );
     const bridgeWs = createdServers[createdServers.length - 1];
+
+    await room.webSocketMessage(
+      bridgeWs as unknown as WebSocket,
+      JSON.stringify({ type: "bridge_poke" })
+    );
+    expect(pushCalls).toHaveLength(1); // poke handled locally by bg_keepalive app, no Bark!
 
     await room.webSocketMessage(
       bridgeWs as unknown as WebSocket,

@@ -128,6 +128,7 @@ export interface HealthRecord {
 export interface ClientWsAttachment {
   role: "client";
   foreground: boolean;
+  bgKeepAlive?: boolean;
   lastSeen: number;
 }
 

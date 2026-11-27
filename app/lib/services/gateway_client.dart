@@ -419,16 +419,45 @@ class GatewayClient extends ChangeNotifier {
     } catch (_) {}
   }
 
+  bool get _iosKeepAliveActive => _isIos && NotificationService.instance.iosPersistentKeepAlive;
+
   void _sendPresenceFrame(bool foreground) {
     final ws = _ws;
     if (ws == null) return;
     try {
-      ws.sink.add(jsonEncode({'type': 'presence', 'foreground': foreground}));
+      ws.sink.add(
+        jsonEncode({
+          'type': 'presence',
+          'foreground': foreground,
+          'bg_keepalive': _iosKeepAliveActive,
+        }),
+      );
     } catch (_) {}
+  }
+
+  /// Immediately syncs iOS background keep-alive mode to the active gateway socket.
+  void syncBackgroundKeepAliveState() {
+    if (_disposed || isDemoMode) return;
+    _sendPresenceFrame(_isForeground);
+    _restartPingTimer();
+  }
+
+  void _restartPingTimer() {
+    _pingTimer?.cancel();
+    if (_disposed || _ws == null || _pausedInBackground) return;
+    // Relax background heartbeat to 45s when persistent iOS keep-alive is active
+    // to minimize 5G/Wi-Fi radio wakeups while staying well under Cloudflare's idle limit.
+    final intervalSec = (!_isForeground && _iosKeepAliveActive) ? 45 : 18;
+    _pingTimer = Timer.periodic(Duration(seconds: intervalSec), (_) {
+      try {
+        _ws?.sink.add(jsonEncode({'type': 'ping', 'ts': DateTime.now().millisecondsSinceEpoch}));
+      } catch (_) {}
+    });
   }
 
   void _handleBackgroundExpiring() {
     if (_disposed || _isForeground || isDemoMode) return;
+    if (_iosKeepAliveActive) return;
     // iOS is about to suspend our process after the ~25-30s official background grace window.
     // Close the WebSocket cleanly before suspension so there is never a stale zombie socket on resume.
     _pausedInBackground = true;
@@ -465,8 +494,10 @@ class GatewayClient extends ChangeNotifier {
       final staleSec = _lastWsActivityAt == null
           ? 0
           : DateTime.now().difference(_lastWsActivityAt!).inSeconds;
-      final needsFreshReconnect =
-          wasPaused || _ws == null || !wsConnected || bgSec >= 15 || staleSec >= 25;
+      final keptAliveCleanly =
+          _iosKeepAliveActive && !wasPaused && _ws != null && wsConnected && staleSec < 75;
+      final needsFreshReconnect = !keptAliveCleanly &&
+          (wasPaused || _ws == null || !wsConnected || bgSec >= 15 || staleSec >= 25);
 
       if (needsFreshReconnect && !_disposed && _profile != null && !_manualDisconnect) {
         isResuming = true;
@@ -490,6 +521,7 @@ class GatewayClient extends ChangeNotifier {
         _openWebSocket();
       } else {
         _sendPresenceFrame(true);
+        _restartPingTimer();
       }
       await syncMessages();
       return;
@@ -504,6 +536,7 @@ class GatewayClient extends ChangeNotifier {
     }
 
     _backgroundedAt ??= DateTime.now();
+    _restartPingTimer();
     if (_isIos) {
       unawaited(AstrchatNotifier.beginBackgroundKeepAlive());
     }
@@ -542,6 +575,7 @@ class GatewayClient extends ChangeNotifier {
         queryParameters: {
           ...rawWsUri.queryParameters,
           'foreground': _isForeground ? '1' : '0',
+          if (_iosKeepAliveActive) 'bg_keepalive': '1',
           if (prof.cleanRoomId != 'default') 'room': prof.cleanRoomId,
         },
       );
@@ -549,7 +583,7 @@ class GatewayClient extends ChangeNotifier {
         wsUri,
         headers: _authHeaders,
         customClient: _rawClient,
-        pingInterval: const Duration(seconds: 20),
+        pingInterval: const Duration(seconds: 35),
       );
       _ws = channel;
       _wsSub = channel.stream.listen(
@@ -568,12 +602,7 @@ class GatewayClient extends ChangeNotifier {
           _scheduleReconnect();
         },
       );
-      _pingTimer?.cancel();
-      _pingTimer = Timer.periodic(const Duration(seconds: 18), (_) {
-        try {
-          _ws?.sink.add(jsonEncode({'type': 'ping', 'ts': DateTime.now().millisecondsSinceEpoch}));
-        } catch (_) {}
-      });
+      _restartPingTimer();
     } catch (e) {
       wsConnected = false;
       connectionError = '$e';
@@ -646,13 +675,16 @@ class GatewayClient extends ChangeNotifier {
           if (_isForeground && msg.seqId > lastReadSeqId) {
             markRead(msg.seqId);
           }
-          // Try native local notification first while app is still alive in the short
-          // background keep-alive window (~25-30s on iOS) so tapping jumps directly into
-          // chat with Calypso ringtone and zero Bark flash. Once delivered locally, ACK
-          // `local_notified` so the gateway cancels its pending 1.5s Bark fallback.
-          final shouldTryLocalBg = !_isForeground &&
-              (NotificationService.instance.enabled || !pushConfigured || isDemoMode || !_isMobile);
-          if ((_isForeground && isProactive) || shouldTryLocalBg) {
+          // When iOS Persistent Keep-Alive is ON -> App stays alive in background and
+          // delivers its own native notification (Calypso chime, 0 Bark flash), then ACKs
+          // `local_notified` so the gateway cancels Bark.
+          // When OFF -> If remote push (Bark/ntfy) is configured on mobile, let Bark handle it.
+          final keepAliveHandlesBg = !_isForeground && _iosKeepAliveActive;
+          final remoteHandlesMobileBg =
+              !_isForeground && pushConfigured && !isDemoMode && _isMobile && !_iosKeepAliveActive;
+          if ((_isForeground && isProactive) ||
+              keepAliveHandlesBg ||
+              (!_isForeground && !remoteHandlesMobileBg)) {
             unawaited(
               NotificationService.instance
                   .showNotification(
@@ -692,8 +724,8 @@ class GatewayClient extends ChangeNotifier {
         final sender = (data['sender_name'] ?? _profile?.botName ?? 'AI 伙伴').toString();
         _pokeController.add('$sender 戳了戳你');
         final remoteHandlesMobileBg =
-            !_isForeground && pushConfigured && !isDemoMode && _isMobile;
-        if (!_isForeground && !remoteHandlesMobileBg) {
+            !_isForeground && pushConfigured && !isDemoMode && _isMobile && !_iosKeepAliveActive;
+        if (!_isForeground && (_iosKeepAliveActive || !remoteHandlesMobileBg)) {
           unawaited(
             NotificationService.instance.showNotification(
               title: sender,

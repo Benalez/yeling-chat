@@ -196,7 +196,11 @@ jobs:
           if [ ! -f Runner.app/calypso.wav ] && [ -f ../../../native_config/sounds/calypso.wav ]; then
             cp ../../../native_config/sounds/calypso.wav Runner.app/calypso.wav
           fi
+          if [ ! -f Runner.app/silence.wav ] && [ -f ../../../native_config/sounds/silence.wav ]; then
+            cp ../../../native_config/sounds/silence.wav Runner.app/silence.wav
+          fi
           test -f Runner.app/calypso.wav
+          test -f Runner.app/silence.wav
           mkdir -p Payload
           cp -r Runner.app Payload/
           zip -r YelingChat-iOS-unsigned.ipa Payload

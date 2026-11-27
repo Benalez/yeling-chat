@@ -1,10 +1,15 @@
 #import "AstrchatNotifierPlugin.h"
+#import <AVFoundation/AVFoundation.h>
 #import <UIKit/UIKit.h>
 #import <UserNotifications/UserNotifications.h>
+
+static NSString *const kPersistentBgKey = @"astrchat_ios_persistent_bg_keepalive";
 
 @interface AstrchatNotifierPlugin () <UNUserNotificationCenterDelegate>
 @property (nonatomic, strong) FlutterMethodChannel *channel;
 @property (nonatomic, assign) UIBackgroundTaskIdentifier bgTaskId;
+@property (nonatomic, assign) BOOL persistentBgAudioEnabled;
+@property (nonatomic, strong, nullable) AVAudioPlayer *silentPlayer;
 @end
 
 @implementation AstrchatNotifierPlugin
@@ -14,20 +19,31 @@
     if (self) {
         _channel = channel;
         _bgTaskId = UIBackgroundTaskInvalid;
-        [[NSNotificationCenter defaultCenter] addObserver:self
-                                                 selector:@selector(handleDidEnterBackground:)
-                                                     name:UIApplicationDidEnterBackgroundNotification
-                                                   object:nil];
-        [[NSNotificationCenter defaultCenter] addObserver:self
-                                                 selector:@selector(handleWillEnterForeground:)
-                                                     name:UIApplicationWillEnterForegroundNotification
-                                                   object:nil];
+        _persistentBgAudioEnabled = [[NSUserDefaults standardUserDefaults] boolForKey:kPersistentBgKey];
+        NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
+        [nc addObserver:self
+               selector:@selector(handleDidEnterBackground:)
+                   name:UIApplicationDidEnterBackgroundNotification
+                 object:nil];
+        [nc addObserver:self
+               selector:@selector(handleWillEnterForeground:)
+                   name:UIApplicationWillEnterForegroundNotification
+                 object:nil];
+        [nc addObserver:self
+               selector:@selector(handleAudioInterruption:)
+                   name:AVAudioSessionInterruptionNotification
+                 object:nil];
+        [nc addObserver:self
+               selector:@selector(handleAudioRouteChange:)
+                   name:AVAudioSessionRouteChangeNotification
+                 object:nil];
     }
     return self;
 }
 
 - (void)dealloc {
     [[NSNotificationCenter defaultCenter] removeObserver:self];
+    [self stopSilentAudioInternal];
     [self endBackgroundKeepAliveInternal];
 }
 
@@ -43,7 +59,56 @@
     }
 }
 
+- (BOOL)startSilentAudioInternal {
+    if (!self.persistentBgAudioEnabled) {
+        return NO;
+    }
+    if (self.silentPlayer != nil && self.silentPlayer.isPlaying) {
+        return YES;
+    }
+    NSURL *soundURL = [[NSBundle mainBundle] URLForResource:@"silence" withExtension:@"wav"];
+    if (soundURL == nil) {
+        return NO;
+    }
+    NSError *sessionErr = nil;
+    AVAudioSession *session = [AVAudioSession sharedInstance];
+    [session setCategory:AVAudioSessionCategoryPlayback
+             withOptions:AVAudioSessionCategoryOptionMixWithOthers
+                   error:&sessionErr];
+    [session setActive:YES error:&sessionErr];
+
+    NSError *playerErr = nil;
+    AVAudioPlayer *player = [[AVAudioPlayer alloc] initWithContentsOfURL:soundURL error:&playerErr];
+    if (player == nil || playerErr != nil) {
+        return NO;
+    }
+    player.numberOfLoops = -1;
+    player.volume = 0.0;
+    [player prepareToPlay];
+    BOOL started = [player play];
+    if (started) {
+        self.silentPlayer = player;
+    }
+    return started;
+}
+
+- (void)stopSilentAudioInternal {
+    if (self.silentPlayer != nil) {
+        if (self.silentPlayer.isPlaying) {
+            [self.silentPlayer stop];
+        }
+        self.silentPlayer = nil;
+        NSError *err = nil;
+        [[AVAudioSession sharedInstance] setActive:NO
+                                       withOptions:AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation
+                                             error:&err];
+    }
+}
+
 - (BOOL)beginBackgroundKeepAliveInternal {
+    if (self.persistentBgAudioEnabled) {
+        [self startSilentAudioInternal];
+    }
     UIApplication *app = [UIApplication sharedApplication];
     if (self.bgTaskId != UIBackgroundTaskInvalid) {
         return YES;
@@ -57,17 +122,21 @@
         }
         UIBackgroundTaskIdentifier expiringId = strongSelf.bgTaskId;
         strongSelf.bgTaskId = UIBackgroundTaskInvalid;
-        if (strongSelf.channel != nil) {
+        BOOL keptAliveByAudio = strongSelf.persistentBgAudioEnabled &&
+                                strongSelf.silentPlayer != nil &&
+                                strongSelf.silentPlayer.isPlaying;
+        if (!keptAliveByAudio && strongSelf.channel != nil) {
             [strongSelf.channel invokeMethod:@"onBackgroundExpiring" arguments:nil];
         }
         if (expiringId != UIBackgroundTaskInvalid) {
             [[UIApplication sharedApplication] endBackgroundTask:expiringId];
         }
     }];
-    return self.bgTaskId != UIBackgroundTaskInvalid;
+    return self.bgTaskId != UIBackgroundTaskInvalid || (self.silentPlayer != nil && self.silentPlayer.isPlaying);
 }
 
 - (void)endBackgroundKeepAliveInternal {
+    [self stopSilentAudioInternal];
     if (self.bgTaskId != UIBackgroundTaskInvalid) {
         UIBackgroundTaskIdentifier taskId = self.bgTaskId;
         self.bgTaskId = UIBackgroundTaskInvalid;
@@ -81,6 +150,38 @@
 
 - (void)handleWillEnterForeground:(NSNotification *)notification {
     [self endBackgroundKeepAliveInternal];
+}
+
+- (void)handleAudioInterruption:(NSNotification *)notification {
+    if (!self.persistentBgAudioEnabled) {
+        return;
+    }
+    NSNumber *typeNum = notification.userInfo[AVAudioSessionInterruptionTypeKey];
+    if (typeNum == nil) {
+        return;
+    }
+    AVAudioSessionInterruptionType type = (AVAudioSessionInterruptionType)[typeNum unsignedIntegerValue];
+    if (type == AVAudioSessionInterruptionTypeEnded) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (self.persistentBgAudioEnabled &&
+                [UIApplication sharedApplication].applicationState == UIApplicationStateBackground) {
+                [self startSilentAudioInternal];
+            }
+        });
+    }
+}
+
+- (void)handleAudioRouteChange:(NSNotification *)notification {
+    if (!self.persistentBgAudioEnabled) {
+        return;
+    }
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (self.persistentBgAudioEnabled &&
+            [UIApplication sharedApplication].applicationState == UIApplicationStateBackground &&
+            (self.silentPlayer == nil || !self.silentPlayer.isPlaying)) {
+            [self startSilentAudioInternal];
+        }
+    });
 }
 
 - (void)handleMethodCall:(FlutterMethodCall *)call result:(FlutterResult)result {
@@ -104,6 +205,29 @@
                 result(@(granted));
             });
         }];
+        return;
+    }
+
+    if ([@"setPersistentBackgroundKeepAlive" isEqualToString:call.method]) {
+        NSDictionary *args = [call.arguments isKindOfClass:[NSDictionary class]] ? call.arguments : @{};
+        BOOL enabled = [args[@"enabled"] boolValue];
+        self.persistentBgAudioEnabled = enabled;
+        [[NSUserDefaults standardUserDefaults] setBool:enabled forKey:kPersistentBgKey];
+        if (!enabled) {
+            [self stopSilentAudioInternal];
+        } else if ([UIApplication sharedApplication].applicationState == UIApplicationStateBackground) {
+            [self startSilentAudioInternal];
+        }
+        BOOL hasAudioAsset = [[NSBundle mainBundle] URLForResource:@"silence" withExtension:@"wav"] != nil;
+        result(@(enabled ? hasAudioAsset : YES));
+        return;
+    }
+
+    if ([@"isPersistentBackgroundKeepAliveActive" isEqualToString:call.method]) {
+        BOOL active = self.persistentBgAudioEnabled &&
+                      self.silentPlayer != nil &&
+                      self.silentPlayer.isPlaying;
+        result(@(active));
         return;
     }
 

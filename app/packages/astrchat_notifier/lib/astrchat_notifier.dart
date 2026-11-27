@@ -32,6 +32,26 @@ class AstrchatNotifier {
     } catch (_) {}
   }
 
+  static Future<bool> setPersistentBackgroundKeepAlive(bool enabled) async {
+    try {
+      final ok = await _channel.invokeMethod<bool>('setPersistentBackgroundKeepAlive', {
+        'enabled': enabled,
+      });
+      return ok == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<bool> isPersistentBackgroundKeepAliveActive() async {
+    try {
+      final active = await _channel.invokeMethod<bool>('isPersistentBackgroundKeepAliveActive');
+      return active == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   static Future<Map<String, dynamic>> getAndroidHealthEnv() async {
     try {
       final raw = await _channel.invokeMethod<dynamic>('getAndroidHealthEnv');

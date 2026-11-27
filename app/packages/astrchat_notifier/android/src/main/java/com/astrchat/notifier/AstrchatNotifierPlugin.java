@@ -180,6 +180,16 @@ public class AstrchatNotifierPlugin implements
             return;
         }
 
+        if ("setPersistentBackgroundKeepAlive".equals(call.method)) {
+            result.success(true);
+            return;
+        }
+
+        if ("isPersistentBackgroundKeepAliveActive".equals(call.method)) {
+            result.success(false);
+            return;
+        }
+
         if ("getAndroidHealthEnv".equals(call.method)) {
             result.success(buildAndroidHealthEnv());
             return;

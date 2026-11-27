@@ -12,6 +12,6 @@ Pod::Spec.new do |s|
   s.resources        = ['Resources/*.wav']
   s.dependency 'Flutter'
   s.platform         = :ios, '12.0'
-  s.frameworks       = 'UserNotifications', 'UIKit'
+  s.frameworks       = 'UserNotifications', 'UIKit', 'AVFoundation'
   s.pod_target_xcconfig = { 'DEFINES_MODULE' => 'YES' }
 end

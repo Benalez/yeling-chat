@@ -28,6 +28,7 @@ const AUTH_FAIL_WINDOW_MS = 60_000;
 const AUTH_FAIL_MAX_ATTEMPTS = 10;
 const AUTH_FAIL_BLOCK_MS = 120_000;
 const FOREGROUND_STALE_MS = 45_000;
+const BG_KEEPALIVE_STALE_MS = 95_000;
 const PENDING_BRIDGE_REPLAY_WINDOW_SEC = 600; // 10 minutes
 
 const FACE_NAME_FALLBACK: Record<string, string> = {
@@ -450,6 +451,18 @@ export class ChatRoomDO {
     return count;
   }
 
+  private bgKeepAliveClientCount(): number {
+    const now = Date.now();
+    let count = 0;
+    for (const ws of this.getClientSockets()) {
+      const att = this.readAttachment(ws);
+      if (att && att.role === "client" && att.bgKeepAlive && now - att.lastSeen <= BG_KEEPALIVE_STALE_MS) {
+        count++;
+      }
+    }
+    return count;
+  }
+
   private broadcastToClients(payload: unknown): void {
     const text = JSON.stringify(payload);
     for (const ws of this.getClientSockets()) {
@@ -861,7 +874,11 @@ export class ChatRoomDO {
     if (!isPushConfigured(pushCfg)) return;
 
     const prof = this.getProfileSettings();
-    const graceSec = Math.max(0, pushCfg.offline_grace_seconds);
+    const baseGraceSec = Math.max(0, pushCfg.offline_grace_seconds);
+    const hasBgKeepAlive = this.bgKeepAliveClientCount() > 0;
+    // Give live persistent-background mobile apps at least 3.0s to show their own native
+    // notification and send `local_notified` before falling back to Bark.
+    const graceSec = hasBgKeepAlive ? Math.max(3.0, baseGraceSec) : baseGraceSec;
     if (graceSec <= 0) {
       const body = formatNotificationBody(msg.plain_text, msg.segments, pushCfg.notify_preview);
       await this.dispatchPush(pushCfg, prof.bot_name, body);
@@ -1803,6 +1820,8 @@ export class ChatRoomDO {
 
     const fgParam = (url.searchParams.get("foreground") ?? "1").trim().toLowerCase();
     const initFg = !["0", "false", "no"].includes(fgParam);
+    const bgKaParam = (url.searchParams.get("bg_keepalive") ?? "0").trim().toLowerCase();
+    const initBgKa = ["1", "true", "yes"].includes(bgKaParam);
 
     const { client, server } = this.wsFactory.createPair();
 
@@ -1810,6 +1829,7 @@ export class ChatRoomDO {
     const att: ClientWsAttachment = {
       role: "client",
       foreground: initFg,
+      bgKeepAlive: initBgKa,
       lastSeen: Date.now(),
     };
     this.writeAttachment(server, att);
@@ -1916,6 +1936,9 @@ export class ChatRoomDO {
 
     if (type === "presence") {
       att.foreground = Boolean(frame.foreground);
+      if (frame.bg_keepalive !== undefined) {
+        att.bgKeepAlive = Boolean(frame.bg_keepalive);
+      }
       this.writeAttachment(ws, att);
       if (att.foreground) {
         await this.cancelPendingPush();
@@ -2072,7 +2095,7 @@ export class ChatRoomDO {
         created_at: Math.floor(Date.now() / 1000),
       };
       this.broadcastToClients({ type: "poke", data: eventData });
-      if (this.foregroundClientCount() === 0) {
+      if (this.foregroundClientCount() === 0 && this.bgKeepAliveClientCount() === 0) {
         const pushCfg = this.getPushSettings();
         if (isPushConfigured(pushCfg)) {
           await this.dispatchPush(pushCfg, prof.bot_name, `${prof.bot_name} 戳了戳你`);

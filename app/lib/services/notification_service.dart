@@ -30,6 +30,7 @@ class NotificationService {
   static const _enabledKey = 'astrchat_local_notify_enabled_v1';
   static const _previewKey = 'astrchat_local_notify_preview_v1';
   static const _soundKey = 'astrchat_local_notify_sound_v1';
+  static const _iosKeepAliveKey = 'astrchat_ios_persistent_keepalive_v1';
 
   final StreamController<InAppBannerNotice> _bannerController =
       StreamController<InAppBannerNotice>.broadcast();
@@ -41,7 +42,10 @@ class NotificationService {
   bool enabled = true;
   bool showPreview = true;
   String localSound = 'calypso';
+  bool iosPersistentKeepAlive = false;
   int _nextId = 1000;
+
+  bool get isIos => !kIsWeb && Platform.isIOS;
 
   bool get isMobile => !kIsWeb && (Platform.isAndroid || Platform.isIOS);
   bool get isDesktop => !kIsWeb && (Platform.isWindows || Platform.isMacOS || Platform.isLinux);
@@ -64,7 +68,12 @@ class NotificationService {
       enabled = prefs.getBool(_enabledKey) ?? true;
       showPreview = prefs.getBool(_previewKey) ?? true;
       localSound = prefs.getString(_soundKey) ?? 'calypso';
+      iosPersistentKeepAlive = prefs.getBool(_iosKeepAliveKey) ?? false;
     } catch (_) {}
+
+    if (isIos) {
+      unawaited(AstrchatNotifier.setPersistentBackgroundKeepAlive(iosPersistentKeepAlive));
+    }
 
     if (isDesktop) {
       try {
@@ -102,6 +111,25 @@ class NotificationService {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString(_soundKey, clean);
     } catch (_) {}
+  }
+
+  /// Toggles continuous iOS background audio keep-alive so the app stays connected
+  /// and delivers its own native notifications (with Calypso sound) instead of Bark.
+  Future<bool> setIosPersistentKeepAlive(bool value) async {
+    await init();
+    iosPersistentKeepAlive = value;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(_iosKeepAliveKey, value);
+    } catch (_) {}
+    if (value && !enabled) {
+      await setEnabled(true);
+    }
+    if (!isIos) return true;
+    if (value) {
+      await requestPermission();
+    }
+    return AstrchatNotifier.setPersistentBackgroundKeepAlive(value);
   }
 
   Future<bool> isPermissionGranted() async {

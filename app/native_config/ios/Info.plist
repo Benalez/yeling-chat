@@ -47,6 +47,10 @@
 	<true/>
 	<key>FlutterDeepLinkingEnabled</key>
 	<true/>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>audio</string>
+	</array>
 	<key>NSCameraUsageDescription</key>
 	<string>用于扫描网关配对二维码或拍照发送图片</string>
 	<key>NSPhotoLibraryUsageDescription</key>
