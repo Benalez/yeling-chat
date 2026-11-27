@@ -627,16 +627,18 @@ class XiaomiHealthService extends ChangeNotifier {
     notifyListeners();
 
     try {
-      final qrUri = Uri.https('account.xiaomi.com', '/longPolling/loginUrl', {
-        '_qrsize': '480',
-        'qs': '%3Fsid%3D$_serviceSid%26_json%3Dtrue',
-        'callback': _stsHealthUrl,
-        '_hasLogo': 'false',
-        'sid': _serviceSid,
-        'serviceParam': '',
-        '_locale': 'zh_CN',
-        '_dc': '${DateTime.now().millisecondsSinceEpoch}',
-      });
+      final qrUri = Uri.parse(_qrLoginEndpoint).replace(
+        queryParameters: {
+          '_qrsize': '480',
+          'qs': '%3Fsid%3D$_serviceSid%26_json%3Dtrue',
+          'callback': _stsHealthUrl,
+          '_hasLogo': 'false',
+          'sid': _serviceSid,
+          'serviceParam': '',
+          '_locale': 'zh_CN',
+          '_dc': '${DateTime.now().millisecondsSinceEpoch}',
+        },
+      );
       final res = await _httpGetPlain(
         qrUri,
         headers: {

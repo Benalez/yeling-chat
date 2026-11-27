@@ -93,7 +93,6 @@ class GatewayClient extends ChangeNotifier {
   bool get isDemoMode => _profile?.isDemo == true;
   bool get _isIos => !kIsWeb && Platform.isIOS;
   bool get _isAndroid => !kIsWeb && Platform.isAndroid;
-  bool get _isMobile => !kIsWeb && (Platform.isIOS || Platform.isAndroid);
 
   final List<ChatMessage> _messages = [];
   final Map<int, ChatMessage> _byOnebotId = {};

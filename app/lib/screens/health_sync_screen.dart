@@ -729,7 +729,7 @@ class _HealthSyncScreenState extends State<HealthSyncScreen> {
         SnackBar(
           content: Text(
             latestDay != null
-                ? '已从小美/小米云端同步 ${latestDay.day} 健康数据到网关'
+                ? '已从小米运动健康云端同步 ${latestDay.day} 健康数据到网关'
                 : '已连接小米云端，暂未查到近期运动健康汇总记录',
           ),
         ),
