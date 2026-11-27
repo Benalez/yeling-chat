@@ -86,7 +86,48 @@ class YelingPaletteExtension extends ThemeExtension<YelingPaletteExtension> {
   }
 }
 
+class _SymmetricSlidePageTransitionsBuilder extends PageTransitionsBuilder {
+  const _SymmetricSlidePageTransitionsBuilder();
+
+  static final Animatable<Offset> _enterTween = Tween<Offset>(
+    begin: const Offset(1.0, 0.0),
+    end: Offset.zero,
+  ).chain(CurveTween(curve: Curves.easeInOutCubic));
+
+  static final Animatable<Offset> _exitTween = Tween<Offset>(
+    begin: Offset.zero,
+    end: const Offset(-0.25, 0.0),
+  ).chain(CurveTween(curve: Curves.easeInOutCubic));
+
+  @override
+  Widget buildTransitions<T>(
+    PageRoute<T> route,
+    BuildContext context,
+    Animation<double> animation,
+    Animation<double> secondaryAnimation,
+    Widget child,
+  ) {
+    return SlideTransition(
+      position: secondaryAnimation.drive(_exitTween),
+      child: SlideTransition(
+        position: animation.drive(_enterTween),
+        child: child,
+      ),
+    );
+  }
+}
+
 class YelingTheme {
+  static const PageTransitionsTheme _symmetricTransitions = PageTransitionsTheme(
+    builders: {
+      TargetPlatform.android: _SymmetricSlidePageTransitionsBuilder(),
+      TargetPlatform.iOS: _SymmetricSlidePageTransitionsBuilder(),
+      TargetPlatform.macOS: _SymmetricSlidePageTransitionsBuilder(),
+      TargetPlatform.windows: _SymmetricSlidePageTransitionsBuilder(),
+      TargetPlatform.linux: _SymmetricSlidePageTransitionsBuilder(),
+      TargetPlatform.fuchsia: _SymmetricSlidePageTransitionsBuilder(),
+    },
+  );
   static const Color crimson = Color(0xFFE11D48);
   static const Color softCrimson = Color(0xFFFB7185);
   static const Color obsidian = Color(0xFF0E1017);
@@ -112,16 +153,7 @@ class YelingTheme {
       brightness: Brightness.dark,
       colorScheme: scheme,
       scaffoldBackgroundColor: chatBg,
-      pageTransitionsTheme: const PageTransitionsTheme(
-        builders: {
-          TargetPlatform.android: CupertinoPageTransitionsBuilder(),
-          TargetPlatform.iOS: CupertinoPageTransitionsBuilder(),
-          TargetPlatform.macOS: CupertinoPageTransitionsBuilder(),
-          TargetPlatform.windows: CupertinoPageTransitionsBuilder(),
-          TargetPlatform.linux: CupertinoPageTransitionsBuilder(),
-          TargetPlatform.fuchsia: CupertinoPageTransitionsBuilder(),
-        },
-      ),
+      pageTransitionsTheme: _symmetricTransitions,
       appBarTheme: const AppBarTheme(
         backgroundColor: cardDark,
         foregroundColor: Color(0xFFF3F4F8),
@@ -168,16 +200,7 @@ class YelingTheme {
       brightness: Brightness.light,
       colorScheme: scheme,
       scaffoldBackgroundColor: chatBg,
-      pageTransitionsTheme: const PageTransitionsTheme(
-        builders: {
-          TargetPlatform.android: CupertinoPageTransitionsBuilder(),
-          TargetPlatform.iOS: CupertinoPageTransitionsBuilder(),
-          TargetPlatform.macOS: CupertinoPageTransitionsBuilder(),
-          TargetPlatform.windows: CupertinoPageTransitionsBuilder(),
-          TargetPlatform.linux: CupertinoPageTransitionsBuilder(),
-          TargetPlatform.fuchsia: CupertinoPageTransitionsBuilder(),
-        },
-      ),
+      pageTransitionsTheme: _symmetricTransitions,
       appBarTheme: const AppBarTheme(
         backgroundColor: Colors.white,
         foregroundColor: Color(0xFF181A22),
