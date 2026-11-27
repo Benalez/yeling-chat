@@ -8,8 +8,10 @@ import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
+import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.IBinder;
+import android.os.PowerManager;
 
 public class AstrchatKeepAliveService extends Service {
 
@@ -19,6 +21,9 @@ public class AstrchatKeepAliveService extends Service {
     public static final String ACTION_STOP = "com.astrchat.notifier.STOP_KEEPALIVE";
 
     private static volatile boolean running = false;
+
+    private PowerManager.WakeLock cpuWakeLock;
+    private WifiManager.WifiLock wifiLock;
 
     public static boolean isRunning() {
         return running;
@@ -60,6 +65,7 @@ public class AstrchatKeepAliveService extends Service {
     public int onStartCommand(Intent intent, int flags, int startId) {
         if (intent != null && ACTION_STOP.equals(intent.getAction())) {
             running = false;
+            releaseKeepAliveLocks();
             stopForegroundCompat();
             stopSelf();
             return START_NOT_STICKY;
@@ -68,7 +74,21 @@ public class AstrchatKeepAliveService extends Service {
         ensureKeepAliveChannel();
         Notification notification = buildKeepAliveNotification();
         try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            if (Build.VERSION.SDK_INT >= 34) {
+                try {
+                    startForeground(
+                            NOTIFICATION_ID,
+                            notification,
+                            ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING
+                    );
+                } catch (Exception fallbackEx) {
+                    startForeground(
+                            NOTIFICATION_ID,
+                            notification,
+                            ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+                    );
+                }
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 startForeground(
                         NOTIFICATION_ID,
                         notification,
@@ -77,9 +97,11 @@ public class AstrchatKeepAliveService extends Service {
             } else {
                 startForeground(NOTIFICATION_ID, notification);
             }
+            acquireKeepAliveLocks();
             running = true;
         } catch (Exception ignored) {
             running = false;
+            releaseKeepAliveLocks();
             stopSelf();
             return START_NOT_STICKY;
         }
@@ -89,6 +111,7 @@ public class AstrchatKeepAliveService extends Service {
     @Override
     public void onDestroy() {
         running = false;
+        releaseKeepAliveLocks();
         stopForegroundCompat();
         super.onDestroy();
     }
@@ -96,6 +119,54 @@ public class AstrchatKeepAliveService extends Service {
     @Override
     public IBinder onBind(Intent intent) {
         return null;
+    }
+
+    @SuppressWarnings("deprecation")
+    private void acquireKeepAliveLocks() {
+        try {
+            if (cpuWakeLock == null) {
+                PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+                if (pm != null) {
+                    cpuWakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "astrchat:keepalive_cpu");
+                    cpuWakeLock.setReferenceCounted(false);
+                }
+            }
+            if (cpuWakeLock != null && !cpuWakeLock.isHeld()) {
+                cpuWakeLock.acquire();
+            }
+        } catch (Exception ignored) {
+        }
+        try {
+            if (wifiLock == null) {
+                WifiManager wm = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+                if (wm != null) {
+                    int mode = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+                            ? WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                            : WifiManager.WIFI_MODE_FULL_HIGH_PERF;
+                    wifiLock = wm.createWifiLock(mode, "astrchat:keepalive_wifi");
+                    wifiLock.setReferenceCounted(false);
+                }
+            }
+            if (wifiLock != null && !wifiLock.isHeld()) {
+                wifiLock.acquire();
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void releaseKeepAliveLocks() {
+        try {
+            if (cpuWakeLock != null && cpuWakeLock.isHeld()) {
+                cpuWakeLock.release();
+            }
+        } catch (Exception ignored) {
+        }
+        try {
+            if (wifiLock != null && wifiLock.isHeld()) {
+                wifiLock.release();
+            }
+        } catch (Exception ignored) {
+        }
     }
 
     private void stopForegroundCompat() {
@@ -122,7 +193,7 @@ public class AstrchatKeepAliveService extends Service {
                 "后台消息保活服务",
                 NotificationManager.IMPORTANCE_LOW
         );
-        ch.setDescription("保持 AstrChat 在后台持续接收消息提醒与铃声");
+        ch.setDescription("保持 AstrChat 在后台持续接收消息提醒与震动铃声");
         ch.setSound(null, null);
         ch.enableVibration(false);
         ch.setShowBadge(false);

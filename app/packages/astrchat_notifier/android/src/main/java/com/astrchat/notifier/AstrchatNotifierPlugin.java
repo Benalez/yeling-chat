@@ -6,6 +6,7 @@ import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -15,11 +16,16 @@ import android.hardware.SensorEvent;
 import android.hardware.SensorEventListener;
 import android.hardware.SensorManager;
 import android.media.AudioAttributes;
+import android.media.AudioManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.PowerManager;
+import android.os.VibrationAttributes;
+import android.os.VibrationEffect;
+import android.os.Vibrator;
+import android.os.VibratorManager;
 import android.provider.Settings;
 
 import java.util.HashMap;
@@ -41,7 +47,8 @@ public class AstrchatNotifierPlugin implements
     private static final String CHANNEL_NAME = "com.astrchat/notifier";
     private static final String PREFS_NAME = "astrchat_notifier_prefs";
     private static final String KEY_ANDROID_KEEP_ALIVE = "android_keep_alive_enabled";
-    private static final long[] VIBRATION_PATTERN = new long[]{0L, 260L, 140L, 260L};
+    private static final long[] VIBRATION_PATTERN = new long[]{0L, 220L, 120L, 260L};
+    private static final int[] VIBRATION_AMPLITUDES = new int[]{0, 220, 0, 255};
     private static final int REQ_CODE_NOTIFICATIONS = 42091;
     private static final int REQ_CODE_ACTIVITY = 42092;
 
@@ -73,6 +80,9 @@ public class AstrchatNotifierPlugin implements
         activity = binding.getActivity();
         activityBinding = binding;
         binding.addRequestPermissionsResultListener(this);
+        if (appContext != null && isKeepAlivePrefEnabled() && !AstrchatKeepAliveService.isRunning()) {
+            AstrchatKeepAliveService.start(appContext);
+        }
     }
 
     @Override
@@ -227,6 +237,29 @@ public class AstrchatNotifierPlugin implements
             return;
         }
 
+        if ("getAndroidNotificationDiagnostics".equals(call.method)) {
+            String sound = call.argument("sound");
+            result.success(buildNotificationDiagnostics(sound));
+            return;
+        }
+
+        if ("openAndroidNotificationSettings".equals(call.method)) {
+            String channelId = call.argument("channelId");
+            String sound = call.argument("sound");
+            result.success(openChannelOrAppNotificationSettings(channelId, sound));
+            return;
+        }
+
+        if ("openAndroidAutoStartSettings".equals(call.method)) {
+            result.success(openAutoStartSettings());
+            return;
+        }
+
+        if ("openAndroidBatterySettings".equals(call.method)) {
+            result.success(openPowerKeeperOrBatterySettings());
+            return;
+        }
+
         if ("getAndroidHealthEnv".equals(call.method)) {
             result.success(buildAndroidHealthEnv());
             return;
@@ -257,6 +290,39 @@ public class AstrchatNotifierPlugin implements
         result.notImplemented();
     }
 
+    private String resolveNotificationChannelId(String channelId, String sound) {
+        String base = (channelId == null || channelId.isEmpty()) ? "astrchat_messages" : channelId;
+        if (sound != null && !sound.isEmpty() && !"default".equalsIgnoreCase(sound)) {
+            String rawName = sound.replaceAll("\\.[^.]+$", "").toLowerCase();
+            int resId = appContext != null
+                    ? appContext.getResources().getIdentifier(rawName, "raw", appContext.getPackageName())
+                    : 0;
+            if (resId == 0 && "calypso".equals(rawName)) {
+                resId = R.raw.calypso;
+            }
+            if (resId != 0) {
+                base = base + "_" + rawName;
+            }
+        }
+        // Use a _v3 channel id so upgraded installs recreate channels with high importance,
+        // vibration waveform, and public lock-screen visibility.
+        return base + "_v3";
+    }
+
+    private Uri resolveCustomSoundUri(String sound) {
+        if (appContext == null || sound == null || sound.isEmpty() || "default".equalsIgnoreCase(sound)) {
+            return null;
+        }
+        String rawName = sound.replaceAll("\\.[^.]+$", "").toLowerCase();
+        int resId = appContext.getResources().getIdentifier(rawName, "raw", appContext.getPackageName());
+        if (resId == 0 && "calypso".equals(rawName)) {
+            resId = R.raw.calypso;
+        }
+        return resId != 0
+                ? Uri.parse("android.resource://" + appContext.getPackageName() + "/" + resId)
+                : null;
+    }
+
     private boolean dispatchNotification(
             int id,
             String title,
@@ -276,21 +342,8 @@ public class AstrchatNotifierPlugin implements
                 return false;
             }
 
-            Uri customSoundUri = null;
-            String baseChannelId = channelId;
-            if (sound != null && !sound.isEmpty() && !"default".equalsIgnoreCase(sound)) {
-                String rawName = sound.replaceAll("\\.[^.]+$", "").toLowerCase();
-                int resId = appContext.getResources().getIdentifier(rawName, "raw", appContext.getPackageName());
-                if (resId == 0 && "calypso".equals(rawName)) {
-                    resId = R.raw.calypso;
-                }
-                if (resId != 0) {
-                    customSoundUri = Uri.parse("android.resource://" + appContext.getPackageName() + "/" + resId);
-                    baseChannelId = channelId + "_" + rawName;
-                }
-            }
-            // Use a _v2 channel id so upgraded installs apply vibration + lock-screen visibility cleanly.
-            String resolvedChannelId = baseChannelId + "_v2";
+            Uri customSoundUri = resolveCustomSoundUri(sound);
+            String resolvedChannelId = resolveNotificationChannelId(channelId, sound);
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 NotificationChannel ch = new NotificationChannel(
@@ -298,9 +351,11 @@ public class AstrchatNotifierPlugin implements
                         channelName,
                         NotificationManager.IMPORTANCE_HIGH
                 );
+                ch.setDescription("即时消息推送与锁屏提醒");
                 ch.enableVibration(true);
                 ch.setVibrationPattern(VIBRATION_PATTERN);
                 ch.enableLights(true);
+                ch.setShowBadge(true);
                 ch.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
                 if (customSoundUri != null) {
                     AudioAttributes attrs = new AudioAttributes.Builder()
@@ -353,6 +408,8 @@ public class AstrchatNotifierPlugin implements
                     .setContentTitle(title)
                     .setContentText(body)
                     .setStyle(new Notification.BigTextStyle().bigText(body))
+                    .setOnlyAlertOnce(false)
+                    .setShowWhen(true)
                     .setAutoCancel(true)
                     .setWhen(System.currentTimeMillis());
 
@@ -362,6 +419,7 @@ public class AstrchatNotifierPlugin implements
 
             wakeScreenBriefly();
             nm.notify(id, builder.build());
+            vibrateForNotification(nm);
             return true;
         } catch (Exception ignored) {
             return false;
@@ -419,6 +477,226 @@ public class AstrchatNotifierPlugin implements
     }
 
     @SuppressWarnings("deprecation")
+    private void vibrateForNotification(NotificationManager nm) {
+        if (appContext == null) {
+            return;
+        }
+        try {
+            AudioManager am = (AudioManager) appContext.getSystemService(Context.AUDIO_SERVICE);
+            if (am != null && am.getRingerMode() == AudioManager.RINGER_MODE_SILENT) {
+                return;
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && nm != null) {
+                if (nm.getCurrentInterruptionFilter() == NotificationManager.INTERRUPTION_FILTER_NONE) {
+                    return;
+                }
+            }
+            Vibrator vibrator = null;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                VibratorManager vm = (VibratorManager) appContext.getSystemService(Context.VIBRATOR_MANAGER_SERVICE);
+                if (vm != null) {
+                    vibrator = vm.getDefaultVibrator();
+                }
+            }
+            if (vibrator == null) {
+                vibrator = (Vibrator) appContext.getSystemService(Context.VIBRATOR_SERVICE);
+            }
+            if (vibrator == null || !vibrator.hasVibrator()) {
+                return;
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                VibrationEffect effect = vibrator.hasAmplitudeControl()
+                        ? VibrationEffect.createWaveform(VIBRATION_PATTERN, VIBRATION_AMPLITUDES, -1)
+                        : VibrationEffect.createWaveform(VIBRATION_PATTERN, -1);
+                if (Build.VERSION.SDK_INT >= 33) {
+                    VibrationAttributes attrs = new VibrationAttributes.Builder()
+                            .setUsage(VibrationAttributes.USAGE_NOTIFICATION)
+                            .build();
+                    vibrator.vibrate(effect, attrs);
+                } else {
+                    AudioAttributes attrs = new AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                            .build();
+                    vibrator.vibrate(effect, attrs);
+                }
+            } else {
+                vibrator.vibrate(VIBRATION_PATTERN, -1);
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private boolean isXiaomiDevice() {
+        String m = Build.MANUFACTURER != null ? Build.MANUFACTURER.toLowerCase() : "";
+        String b = Build.BRAND != null ? Build.BRAND.toLowerCase() : "";
+        return m.contains("xiaomi") || m.contains("redmi") || b.contains("xiaomi") || b.contains("redmi") || b.contains("poco");
+    }
+
+    private String readSystemProp(String key) {
+        try {
+            Class<?> sp = Class.forName("android.os.SystemProperties");
+            Object val = sp.getMethod("get", String.class, String.class).invoke(null, key, "");
+            return val != null ? val.toString().trim() : "";
+        } catch (Exception ignored) {
+            return "";
+        }
+    }
+
+    private Map<String, Object> buildNotificationDiagnostics(String sound) {
+        Map<String, Object> map = new HashMap<>();
+        boolean isXiaomi = isXiaomiDevice();
+        String hyperOs = readSystemProp("ro.mi.os.version.incremental");
+        String miuiVer = readSystemProp("ro.miui.ui.version.name");
+        String romInfo = !hyperOs.isEmpty()
+                ? "HyperOS " + hyperOs
+                : (!miuiVer.isEmpty() ? miuiVer : Build.DISPLAY);
+
+        map.put("isXiaomi", isXiaomi);
+        map.put("manufacturer", Build.MANUFACTURER != null ? Build.MANUFACTURER : "");
+        map.put("brand", Build.BRAND != null ? Build.BRAND : "");
+        map.put("model", Build.MODEL != null ? Build.MODEL : "");
+        map.put("romInfo", romInfo != null ? romInfo : "");
+        map.put("notificationsEnabled", hasNotificationPermission());
+        map.put("keepAliveRunning", AstrchatKeepAliveService.isRunning());
+        map.put("batteryOptimizationIgnored", isBatteryOptimizationIgnored());
+
+        int importance = -1;
+        boolean vibEnabled = false;
+        int lockVis = -999;
+        if (appContext != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            NotificationManager nm = (NotificationManager) appContext.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm != null) {
+                String resolvedId = resolveNotificationChannelId("astrchat_messages", sound);
+                NotificationChannel ch = nm.getNotificationChannel(resolvedId);
+                if (ch != null) {
+                    importance = ch.getImportance();
+                    vibEnabled = ch.shouldVibrate();
+                    lockVis = ch.getLockscreenVisibility();
+                }
+            }
+        }
+        map.put("channelImportance", importance);
+        map.put("channelVibrationEnabled", vibEnabled);
+        map.put("channelLockscreenVisibility", lockVis);
+        return map;
+    }
+
+    private boolean openChannelOrAppNotificationSettings(String channelId, String sound) {
+        if (appContext == null) {
+            return false;
+        }
+        String resolvedId = resolveNotificationChannelId(channelId, sound);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            try {
+                NotificationManager nm = (NotificationManager) appContext.getSystemService(Context.NOTIFICATION_SERVICE);
+                if (nm != null && nm.getNotificationChannel(resolvedId) == null) {
+                    NotificationChannel ch = new NotificationChannel(
+                            resolvedId,
+                            "聊天消息通知",
+                            NotificationManager.IMPORTANCE_HIGH
+                    );
+                    ch.enableVibration(true);
+                    ch.setVibrationPattern(VIBRATION_PATTERN);
+                    ch.enableLights(true);
+                    ch.setShowBadge(true);
+                    ch.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
+                    Uri soundUri = resolveCustomSoundUri(sound);
+                    if (soundUri != null) {
+                        AudioAttributes attrs = new AudioAttributes.Builder()
+                                .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+                                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                                .build();
+                        ch.setSound(soundUri, attrs);
+                    }
+                    nm.createNotificationChannel(ch);
+                }
+                Intent intent = new Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS);
+                intent.putExtra(Settings.EXTRA_APP_PACKAGE, appContext.getPackageName());
+                intent.putExtra(Settings.EXTRA_CHANNEL_ID, resolvedId);
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                appContext.startActivity(intent);
+                return true;
+            } catch (Exception ignored) {
+            }
+            try {
+                Intent appNotif = new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS);
+                appNotif.putExtra(Settings.EXTRA_APP_PACKAGE, appContext.getPackageName());
+                appNotif.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                appContext.startActivity(appNotif);
+                return true;
+            } catch (Exception ignored) {
+            }
+        }
+        return openAppDetailsSettings();
+    }
+
+    private boolean openAutoStartSettings() {
+        if (appContext == null) {
+            return false;
+        }
+        if (isXiaomiDevice()) {
+            try {
+                Intent intent = new Intent();
+                intent.setComponent(new ComponentName(
+                        "com.miui.securitycenter",
+                        "com.miui.permcenter.autostart.AutoStartManagementActivity"
+                ));
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                appContext.startActivity(intent);
+                return true;
+            } catch (Exception ignored) {
+            }
+            try {
+                Intent permIntent = new Intent("miui.intent.action.APP_PERM_EDITOR");
+                permIntent.putExtra("extra_pkgname", appContext.getPackageName());
+                permIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                appContext.startActivity(permIntent);
+                return true;
+            } catch (Exception ignored) {
+            }
+        }
+        return openAppDetailsSettings();
+    }
+
+    private boolean openPowerKeeperOrBatterySettings() {
+        if (appContext == null) {
+            return false;
+        }
+        if (isXiaomiDevice()) {
+            try {
+                Intent intent = new Intent();
+                intent.setComponent(new ComponentName(
+                        "com.miui.powerkeeper",
+                        "com.miui.powerkeeper.ui.HiddenAppsConfigActivity"
+                ));
+                intent.putExtra("package_name", appContext.getPackageName());
+                intent.putExtra("package_label", "AstrChat");
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                appContext.startActivity(intent);
+                return true;
+            } catch (Exception ignored) {
+            }
+        }
+        return openIgnoreBatteryOptimizationSettings();
+    }
+
+    private boolean openAppDetailsSettings() {
+        if (appContext == null) {
+            return false;
+        }
+        try {
+            Intent intent = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+            intent.setData(Uri.parse("package:" + appContext.getPackageName()));
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            appContext.startActivity(intent);
+            return true;
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    @SuppressWarnings("deprecation")
     private void wakeScreenBriefly() {
         if (appContext == null) {
             return;
@@ -428,12 +706,24 @@ public class AstrchatNotifierPlugin implements
             if (pm == null || pm.isInteractive()) {
                 return;
             }
-            PowerManager.WakeLock wl = pm.newWakeLock(
-                    PowerManager.SCREEN_DIM_WAKE_LOCK | PowerManager.ACQUIRE_CAUSES_WAKEUP,
-                    "astrchat:notify_wake"
-            );
-            wl.setReferenceCounted(false);
-            wl.acquire(3500L);
+            PowerManager.WakeLock wl;
+            try {
+                wl = pm.newWakeLock(
+                        PowerManager.FULL_WAKE_LOCK
+                                | PowerManager.ACQUIRE_CAUSES_WAKEUP
+                                | PowerManager.ON_AFTER_RELEASE,
+                        "astrchat:notify_wake"
+                );
+            } catch (Exception ignored) {
+                wl = pm.newWakeLock(
+                        PowerManager.SCREEN_DIM_WAKE_LOCK | PowerManager.ACQUIRE_CAUSES_WAKEUP,
+                        "astrchat:notify_wake"
+                );
+            }
+            if (wl != null) {
+                wl.setReferenceCounted(false);
+                wl.acquire(4000L);
+            }
         } catch (Exception ignored) {
         }
     }

@@ -7,6 +7,7 @@ class CustomSticker {
     required this.id,
     this.mediaId = '',
     this.label = '',
+    this.category = '',
     this.localPath = '',
     this.filename = '',
     this.mimeType = '',
@@ -17,6 +18,7 @@ class CustomSticker {
   final String id;
   final String mediaId;
   final String label;
+  final String category;
   final String localPath;
   final String filename;
   final String mimeType;
@@ -28,6 +30,8 @@ class CustomSticker {
       extractMeaningfulStickerName(label: label, filename: filename);
 
   bool get hasMeaningfulName => semanticName.isNotEmpty;
+
+  String get displayCategory => category.trim().isEmpty ? '默认' : category.trim();
 
   bool get isGif =>
       mimeType.toLowerCase().contains('gif') ||
@@ -50,6 +54,7 @@ class CustomSticker {
     String? id,
     String? mediaId,
     String? label,
+    String? category,
     String? localPath,
     String? filename,
     String? mimeType,
@@ -60,6 +65,7 @@ class CustomSticker {
       id: id ?? this.id,
       mediaId: mediaId ?? this.mediaId,
       label: label ?? this.label,
+      category: category ?? this.category,
       localPath: localPath ?? this.localPath,
       filename: filename ?? this.filename,
       mimeType: mimeType ?? this.mimeType,
@@ -72,6 +78,7 @@ class CustomSticker {
         'id': id,
         'media_id': mediaId,
         'label': label,
+        'category': category,
         'local_path': localPath,
         'filename': filename,
         'mime_type': mimeType,
@@ -86,6 +93,7 @@ class CustomSticker {
       id: rawId.isNotEmpty ? rawId : mediaId,
       mediaId: mediaId,
       label: (json['label'] ?? '').toString(),
+      category: (json['category'] ?? '').toString().trim(),
       localPath: (json['local_path'] ?? '').toString(),
       filename: (json['filename'] ?? '').toString(),
       mimeType: (json['mime_type'] ?? '').toString(),
@@ -110,4 +118,45 @@ class CustomSticker {
 
   static String encodeList(List<CustomSticker> items) =>
       jsonEncode(items.map((e) => e.toJson()).toList());
+}
+
+/// Matches custom stickers against the active composer draft text for instant-send candidates.
+List<CustomSticker> matchCandidateStickers(
+  List<CustomSticker> stickers,
+  String rawQuery, {
+  int limit = 10,
+}) {
+  final q = rawQuery.trim().toLowerCase();
+  if (q.isEmpty || q.length > 12 || stickers.isEmpty || limit <= 0) {
+    return const [];
+  }
+  final scored = <({int rank, int index, CustomSticker sticker})>[];
+  for (var i = 0; i < stickers.length; i++) {
+    final s = stickers[i];
+    final fields = <String>[
+      s.semanticName.toLowerCase(),
+      s.label.trim().toLowerCase(),
+      s.category.trim().toLowerCase(),
+    ];
+    var bestRank = 99;
+    for (final field in fields) {
+      if (field.isEmpty) continue;
+      if (field == q) {
+        bestRank = 0;
+        break;
+      } else if (field.startsWith(q)) {
+        if (bestRank > 1) bestRank = 1;
+      } else if (field.contains(q)) {
+        if (bestRank > 2) bestRank = 2;
+      }
+    }
+    if (bestRank < 99) {
+      scored.add((rank: bestRank, index: i, sticker: s));
+    }
+  }
+  scored.sort((a, b) {
+    final rankCmp = a.rank.compareTo(b.rank);
+    return rankCmp != 0 ? rankCmp : a.index.compareTo(b.index);
+  });
+  return scored.take(limit).map((e) => e.sticker).toList(growable: false);
 }

@@ -451,4 +451,33 @@ void main() {
     expect(payload['exercise_minutes'], 42);
     expect(payload['stand_count'], 11);
   });
+
+  test('CustomSticker category serialization and candidate matching work as expected', () {
+    const stickers = [
+      CustomSticker(id: 's1', mediaId: 'm1', label: '抱抱', category: '贴贴'),
+      CustomSticker(id: 's2', mediaId: 'm2', label: '抱抱大哭', category: '情绪'),
+      CustomSticker(id: 's3', mediaId: 'm3', label: '晚安', category: '日常'),
+      CustomSticker(id: 's4', mediaId: 'm4', filename: '摸头.gif'),
+    ];
+
+    expect(stickers.first.displayCategory, '贴贴');
+    expect(stickers.last.displayCategory, '默认');
+
+    final encoded = CustomSticker.encodeList(stickers);
+    final decoded = CustomSticker.decodeList(encoded);
+    expect(decoded.first.category, '贴贴');
+    expect(decoded.last.category, '');
+
+    final candidates = matchCandidateStickers(stickers, '抱抱');
+    expect(candidates.map((s) => s.id).toList(), ['s1', 's2']);
+
+    final catCandidates = matchCandidateStickers(stickers, '日常');
+    expect(catCandidates.map((s) => s.id).toList(), ['s3']);
+
+    expect(matchCandidateStickers(stickers, ''), isEmpty);
+    expect(matchCandidateStickers(stickers, '这是一段很长的普通聊天句子不会触发候选'), isEmpty);
+
+    expect(FaceCatalog.categories, ['全部', '表情', '互动', '趣味']);
+    expect(FaceCatalog.byCategory('互动').any((f) => f.name == '拥抱'), isTrue);
+  });
 }

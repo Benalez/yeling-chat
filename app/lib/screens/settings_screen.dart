@@ -557,7 +557,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               const SizedBox(height: 22),
               Center(
                 child: Text(
-                  'AstrChat · v0.6.0',
+                  'AstrChat · v0.7.0',
                   style: TextStyle(
                     fontSize: 12,
                     color: cs.onSurface.withValues(alpha: 0.4),
@@ -911,7 +911,8 @@ class _NotificationSettingsPage extends StatefulWidget {
   State<_NotificationSettingsPage> createState() => _NotificationSettingsPageState();
 }
 
-class _NotificationSettingsPageState extends State<_NotificationSettingsPage> {
+class _NotificationSettingsPageState extends State<_NotificationSettingsPage>
+    with WidgetsBindingObserver {
   late final TextEditingController _barkUrlCtrl;
   late final TextEditingController _barkGroupCtrl;
   late final TextEditingController _ntfyUrlCtrl;
@@ -927,6 +928,8 @@ class _NotificationSettingsPageState extends State<_NotificationSettingsPage> {
   late bool _iosKeepAlive;
   late bool _androidKeepAlive;
   bool _androidBatteryIgnored = true;
+  Map<String, dynamic> _androidDiag = const {};
+  bool _lockTestScheduled = false;
   bool _saving = false;
 
   bool get _isIos => !kIsWeb && Platform.isIOS;
@@ -935,6 +938,7 @@ class _NotificationSettingsPageState extends State<_NotificationSettingsPage> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     final cfg = widget.initialSettings;
     _barkUrlCtrl = TextEditingController(text: cfg.barkUrl);
     _barkGroupCtrl = TextEditingController(text: cfg.barkGroup);
@@ -957,13 +961,30 @@ class _NotificationSettingsPageState extends State<_NotificationSettingsPage> {
   }
 
   Future<void> _refreshAndroidBatteryStatus() async {
-    final ignored = await NotificationService.instance.isAndroidBatteryOptimizationIgnored();
+    final ignoredFuture = NotificationService.instance.isAndroidBatteryOptimizationIgnored();
+    final diagFuture = NotificationService.instance.getAndroidNotificationDiagnostics();
+    final permFuture = NotificationService.instance.isPermissionGranted();
+    final ignored = await ignoredFuture;
+    final diag = await diagFuture;
+    final perm = await permFuture;
     if (!mounted) return;
-    setState(() => _androidBatteryIgnored = ignored);
+    setState(() {
+      _androidBatteryIgnored = ignored;
+      _androidDiag = diag;
+      _localPermGranted = perm;
+    });
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && _isAndroid) {
+      _refreshAndroidBatteryStatus();
+    }
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _barkUrlCtrl.dispose();
     _barkGroupCtrl.dispose();
     _ntfyUrlCtrl.dispose();
@@ -1239,8 +1260,8 @@ class _NotificationSettingsPageState extends State<_NotificationSettingsPage> {
                           ),
                           subtitle: Text(
                             _androidKeepAlive
-                                ? '已开启：切出 App 或锁屏时持续保持 WebSocket 连接，来消息触发响铃 + 震动 + 锁屏亮屏横幅'
-                                : '已关闭：切出 App 后系统可能暂停网络连接，导致漏收消息通知',
+                                ? '已开启：切出或锁屏时保持连接与 CPU/Wi-Fi 唤醒，来消息强制通知震动与亮屏'
+                                : '已关闭：切出 App 后系统可能冻结网络，导致锁屏漏收消息通知',
                             style: TextStyle(
                               fontSize: 12,
                               color: cs.onSurface.withValues(alpha: 0.72),
@@ -1250,13 +1271,12 @@ class _NotificationSettingsPageState extends State<_NotificationSettingsPage> {
                           onChanged: (v) async {
                             final messenger = ScaffoldMessenger.of(context);
                             final ok = await NotificationService.instance.setAndroidBackgroundKeepAlive(v);
-                            final perm = await NotificationService.instance.isPermissionGranted();
                             widget.gateway.syncBackgroundKeepAliveState();
+                            await _refreshAndroidBatteryStatus();
                             if (!mounted) return;
                             setState(() {
                               _androidKeepAlive = v;
                               _localNotifyEnabled = NotificationService.instance.enabled;
-                              _localPermGranted = perm;
                             });
                             messenger.showSnackBar(
                               SnackBar(
@@ -1269,27 +1289,103 @@ class _NotificationSettingsPageState extends State<_NotificationSettingsPage> {
                             );
                           },
                         ),
-                        const SizedBox(height: 6),
-                        Row(
+                        if (_androidDiag.isNotEmpty) ...[
+                          const SizedBox(height: 6),
+                          Container(
+                            width: double.infinity,
+                            padding: const EdgeInsets.all(10),
+                            decoration: BoxDecoration(
+                              color: cs.surfaceContainerHighest.withValues(alpha: 0.45),
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  '设备：${_androidDiag['manufacturer'] ?? ''} ${_androidDiag['model'] ?? ''}'
+                                  '${(_androidDiag['romInfo'] ?? '').toString().isNotEmpty ? ' · ${_androidDiag['romInfo']}' : ''}',
+                                  style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                                ),
+                                const SizedBox(height: 4),
+                                Text(
+                                  '守护服务：${_androidDiag['keepAliveRunning'] == true ? '运行中 ✓' : '未运行'} · '
+                                  '电池白名单：${_androidBatteryIgnored ? '已放行 ✓' : '未放行'} · '
+                                  '渠道振动：${_androidDiag['channelVibrationEnabled'] == true ? '已启用 ✓' : '待触发建道'}',
+                                  style: TextStyle(
+                                    fontSize: 11.5,
+                                    color: cs.onSurface.withValues(alpha: 0.78),
+                                  ),
+                                ),
+                                if (_androidDiag['isXiaomi'] == true) ...[
+                                  const SizedBox(height: 4),
+                                  Text(
+                                    '小米 / HyperOS 必查：点下面「锁屏与震动通知设置」确认【允许锁屏通知】【允许悬浮通知】【允许振动】均已打开，并将「省电策略」设为「无限制」+ 开启【自启动】。',
+                                    style: TextStyle(
+                                      fontSize: 11.5,
+                                      height: 1.38,
+                                      color: cs.primary,
+                                    ),
+                                  ),
+                                ],
+                              ],
+                            ),
+                          ),
+                        ],
+                        const SizedBox(height: 10),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
                           children: [
-                            Expanded(
-                              child: OutlinedButton.icon(
-                                onPressed: () async {
-                                  await NotificationService.instance
-                                      .requestIgnoreAndroidBatteryOptimization();
-                                  await Future<void>.delayed(const Duration(milliseconds: 600));
-                                  await _refreshAndroidBatteryStatus();
-                                },
-                                icon: Icon(
-                                  _androidBatteryIgnored
-                                      ? Icons.verified_outlined
-                                      : Icons.battery_saver_rounded,
-                                  size: 18,
-                                ),
-                                label: Text(
-                                  _androidBatteryIgnored ? '电池优化已放行' : '加入电池白名单（防杀后台）',
-                                ),
+                            OutlinedButton.icon(
+                              onPressed: () async {
+                                await NotificationService.instance.openAndroidNotificationSettings();
+                              },
+                              icon: const Icon(Icons.notifications_active_outlined, size: 17),
+                              label: const Text('锁屏与震动通知设置'),
+                            ),
+                            OutlinedButton.icon(
+                              onPressed: () async {
+                                await NotificationService.instance.openAndroidBatterySettings();
+                              },
+                              icon: Icon(
+                                _androidBatteryIgnored
+                                    ? Icons.verified_outlined
+                                    : Icons.battery_saver_rounded,
+                                size: 17,
                               ),
+                              label: Text(_androidBatteryIgnored ? '省电策略（已放行）' : '省电无限制（必开）'),
+                            ),
+                            OutlinedButton.icon(
+                              onPressed: () async {
+                                await NotificationService.instance.openAndroidAutoStartSettings();
+                              },
+                              icon: const Icon(Icons.rocket_launch_outlined, size: 17),
+                              label: const Text('自启动权限'),
+                            ),
+                            FilledButton.tonalIcon(
+                              onPressed: _lockTestScheduled
+                                  ? null
+                                  : () async {
+                                      final messenger = ScaffoldMessenger.of(context);
+                                      setState(() => _lockTestScheduled = true);
+                                      messenger.showSnackBar(
+                                        const SnackBar(
+                                          content: Text('请立即按电源键锁屏，5 秒后将触发锁屏通知、响铃与震动'),
+                                          duration: Duration(seconds: 4),
+                                        ),
+                                      );
+                                      await Future<void>.delayed(const Duration(seconds: 5));
+                                      await NotificationService.instance.showNotification(
+                                        title: widget.activeProfile.botName,
+                                        body: '锁屏通知与震动测试成功 ✨',
+                                        ignoreEnabledToggle: true,
+                                      );
+                                      if (mounted) {
+                                        setState(() => _lockTestScheduled = false);
+                                      }
+                                    },
+                              icon: const Icon(Icons.lock_clock_outlined, size: 17),
+                              label: Text(_lockTestScheduled ? '5秒后触发…' : '5秒锁屏测试'),
                             ),
                           ],
                         ),

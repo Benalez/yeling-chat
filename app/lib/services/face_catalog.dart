@@ -1,63 +1,71 @@
 class QQFace {
-  const QQFace(this.id, this.name, this.emoji);
+  const QQFace(this.id, this.name, this.emoji, [this.category = '表情']);
   final String id;
   final String name;
   final String emoji;
+  final String category;
 }
 
 class FaceCatalog {
+  static const List<String> categories = ['全部', '表情', '互动', '趣味'];
+
   /// Expanded QQ-style classic face catalog (48 high-frequency expressions).
   static const List<QQFace> items = [
-    QQFace('14', '微笑', '🙂'),
-    QQFace('1', '撇嘴', '😒'),
-    QQFace('2', '色', '😍'),
-    QQFace('4', '得意', '😎'),
-    QQFace('5', '流泪', '😢'),
-    QQFace('6', '害羞', '😳'),
-    QQFace('7', '闭嘴', '🤐'),
-    QQFace('8', '睡', '😴'),
-    QQFace('9', '大哭', '😭'),
-    QQFace('10', '尴尬', '😅'),
-    QQFace('11', '发怒', '😠'),
-    QQFace('12', '调皮', '😜'),
-    QQFace('13', '呲牙', '😁'),
-    QQFace('15', '难过', '😔'),
-    QQFace('18', '抓狂', '😫'),
-    QQFace('19', '吐', '🤮'),
-    QQFace('20', '偷笑', '🤭'),
-    QQFace('21', '可爱', '🥰'),
-    QQFace('22', '白眼', '🙄'),
-    QQFace('23', '傲慢', '😤'),
-    QQFace('25', '困', '😪'),
-    QQFace('26', '惊恐', '😱'),
-    QQFace('27', '流汗', '😓'),
-    QQFace('28', '憨笑', '😄'),
-    QQFace('29', '悠闲', '😌'),
-    QQFace('30', '奋斗', '💪'),
-    QQFace('32', '疑问', '❓'),
-    QQFace('33', '嘘', '🤫'),
-    QQFace('34', '晕', '😵'),
-    QQFace('36', '衰', '😵‍💫'),
-    QQFace('38', '敲打', '🔨'),
-    QQFace('39', '再见', '👋'),
-    QQFace('49', '拥抱', '🤗'),
-    QQFace('53', '蛋糕', '🎂'),
-    QQFace('63', '玫瑰', '🌹'),
-    QQFace('66', '爱心', '❤️'),
-    QQFace('76', '赞', '👍'),
-    QQFace('78', '握手', '🤝'),
-    QQFace('99', '鼓掌', '👏'),
-    QQFace('106', '委屈', '🥺'),
-    QQFace('107', '快哭了', '🥹'),
-    QQFace('109', '亲亲', '😘'),
-    QQFace('111', '可怜', '😿'),
-    QQFace('178', '斜眼笑', '😏'),
-    QQFace('179', 'doge', '🐶'),
-    QQFace('277', '汪汪', '🐕'),
-    QQFace('285', '摸鱼', '🐟'),
-    QQFace('319', '比心', '🫰'),
-    QQFace('324', '吃瓜', '🍉'),
+    QQFace('14', '微笑', '🙂', '表情'),
+    QQFace('1', '撇嘴', '😒', '表情'),
+    QQFace('2', '色', '😍', '表情'),
+    QQFace('4', '得意', '😎', '表情'),
+    QQFace('5', '流泪', '😢', '表情'),
+    QQFace('6', '害羞', '😳', '表情'),
+    QQFace('7', '闭嘴', '🤐', '表情'),
+    QQFace('8', '睡', '😴', '表情'),
+    QQFace('9', '大哭', '😭', '表情'),
+    QQFace('10', '尴尬', '😅', '表情'),
+    QQFace('11', '发怒', '😠', '表情'),
+    QQFace('12', '调皮', '😜', '表情'),
+    QQFace('13', '呲牙', '😁', '表情'),
+    QQFace('15', '难过', '😔', '表情'),
+    QQFace('18', '抓狂', '😫', '表情'),
+    QQFace('19', '吐', '🤮', '表情'),
+    QQFace('20', '偷笑', '🤭', '表情'),
+    QQFace('21', '可爱', '🥰', '表情'),
+    QQFace('22', '白眼', '🙄', '表情'),
+    QQFace('23', '傲慢', '😤', '表情'),
+    QQFace('25', '困', '😪', '表情'),
+    QQFace('26', '惊恐', '😱', '表情'),
+    QQFace('27', '流汗', '😓', '表情'),
+    QQFace('28', '憨笑', '😄', '表情'),
+    QQFace('29', '悠闲', '😌', '表情'),
+    QQFace('30', '奋斗', '💪', '互动'),
+    QQFace('32', '疑问', '❓', '表情'),
+    QQFace('33', '嘘', '🤫', '表情'),
+    QQFace('34', '晕', '😵', '表情'),
+    QQFace('36', '衰', '😵‍💫', '表情'),
+    QQFace('38', '敲打', '🔨', '互动'),
+    QQFace('39', '再见', '👋', '互动'),
+    QQFace('49', '拥抱', '🤗', '互动'),
+    QQFace('53', '蛋糕', '🎂', '趣味'),
+    QQFace('63', '玫瑰', '🌹', '趣味'),
+    QQFace('66', '爱心', '❤️', '互动'),
+    QQFace('76', '赞', '👍', '互动'),
+    QQFace('78', '握手', '🤝', '互动'),
+    QQFace('99', '鼓掌', '👏', '互动'),
+    QQFace('106', '委屈', '🥺', '表情'),
+    QQFace('107', '快哭了', '🥹', '表情'),
+    QQFace('109', '亲亲', '😘', '互动'),
+    QQFace('111', '可怜', '😿', '表情'),
+    QQFace('178', '斜眼笑', '😏', '表情'),
+    QQFace('179', 'doge', '🐶', '趣味'),
+    QQFace('277', '汪汪', '🐕', '趣味'),
+    QQFace('285', '摸鱼', '🐟', '趣味'),
+    QQFace('319', '比心', '🫰', '互动'),
+    QQFace('324', '吃瓜', '🍉', '趣味'),
   ];
+
+  static List<QQFace> byCategory(String category) {
+    if (category.isEmpty || category == '全部') return items;
+    return items.where((f) => f.category == category).toList(growable: false);
+  }
 
   /// Quick QQ-style message reaction emojis.
   static const List<String> quickReactions = ['👍', '❤️', '😂', '😮', '🥺', '🔥'];

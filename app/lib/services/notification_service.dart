@@ -167,6 +167,33 @@ class NotificationService {
     return AstrchatNotifier.requestIgnoreAndroidBatteryOptimization();
   }
 
+  Future<Map<String, dynamic>> getAndroidNotificationDiagnostics() async {
+    if (!isAndroid) return const {};
+    await init();
+    return AstrchatNotifier.getAndroidNotificationDiagnostics(sound: localSound);
+  }
+
+  Future<bool> openAndroidNotificationSettings({
+    String channelId = 'astrchat_messages',
+  }) async {
+    if (!isAndroid) return false;
+    await init();
+    return AstrchatNotifier.openAndroidNotificationSettings(
+      channelId: channelId,
+      sound: localSound,
+    );
+  }
+
+  Future<bool> openAndroidAutoStartSettings() async {
+    if (!isAndroid) return false;
+    return AstrchatNotifier.openAndroidAutoStartSettings();
+  }
+
+  Future<bool> openAndroidBatterySettings() async {
+    if (!isAndroid) return false;
+    return AstrchatNotifier.openAndroidBatterySettings();
+  }
+
   Future<bool> isPermissionGranted() async {
     if (kIsWeb) return false;
     if (isMobile) return AstrchatNotifier.isPermissionGranted();

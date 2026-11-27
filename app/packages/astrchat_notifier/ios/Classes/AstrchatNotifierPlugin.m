@@ -263,6 +263,18 @@ static NSString *const kPersistentBgKey = @"astrchat_ios_persistent_bg_keepalive
         return;
     }
 
+    if ([@"getAndroidNotificationDiagnostics" isEqualToString:call.method]) {
+        result(@{@"isXiaomi": @NO, @"keepAliveRunning": @NO, @"batteryOptimizationIgnored": @YES});
+        return;
+    }
+
+    if ([@"openAndroidNotificationSettings" isEqualToString:call.method] ||
+        [@"openAndroidAutoStartSettings" isEqualToString:call.method] ||
+        [@"openAndroidBatterySettings" isEqualToString:call.method]) {
+        result(@NO);
+        return;
+    }
+
     if ([@"getAndroidHealthEnv" isEqualToString:call.method]) {
         result(@{@"available": @NO});
         return;

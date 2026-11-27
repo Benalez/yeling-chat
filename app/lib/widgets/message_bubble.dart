@@ -283,12 +283,7 @@ class _MessageBubbleState extends State<MessageBubble> {
                                       ? null
                                       : BoxDecoration(
                                           color: bubbleColor,
-                                          borderRadius: BorderRadius.only(
-                                            topLeft: Radius.circular(!isUser && widget.compactTop ? 8 : 18),
-                                            topRight: Radius.circular(isUser && widget.compactTop ? 8 : 18),
-                                            bottomLeft: Radius.circular(isUser ? 18 : 5),
-                                            bottomRight: Radius.circular(isUser ? 5 : 18),
-                                          ),
+                                          borderRadius: BorderRadius.circular(14),
                                           border: (!isUser && !isDark)
                                               ? Border.all(color: palette.border, width: 0.7)
                                               : null,

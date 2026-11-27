@@ -159,6 +159,7 @@ class PinnedImageBubble extends StatefulWidget {
 }
 
 class _PinnedImageBubbleState extends State<PinnedImageBubble> {
+  final Object _heroTag = Object();
   Future<_ResolvedChatImage?>? _imageFuture;
 
   @override
@@ -203,47 +204,57 @@ class _PinnedImageBubbleState extends State<PinnedImageBubble> {
   }
 
   void _openFullScreen(File file) {
-    showDialog<void>(
-      context: context,
-      barrierColor: Colors.black,
-      builder: (ctx) => CallbackShortcuts(
-        bindings: {
-          const SingleActivator(LogicalKeyboardKey.escape): () => Navigator.of(ctx).pop(),
-        },
-        child: Focus(
-          autofocus: true,
-          child: Dialog.fullscreen(
-            backgroundColor: Colors.black,
-            child: Dismissible(
-              key: ValueKey('img_${file.path}'),
-              direction: DismissDirection.down,
-              onDismissed: (_) => Navigator.of(ctx).pop(),
-              child: Stack(
-                children: [
-                  Center(
-                    child: InteractiveViewer(
-                      minScale: 0.6,
-                      maxScale: 4.5,
-                      child: Image.file(file),
-                    ),
-                  ),
-                  SafeArea(
-                    child: Align(
-                      alignment: Alignment.topRight,
-                      child: Padding(
-                        padding: const EdgeInsets.all(12),
-                        child: IconButton.filledTonal(
-                          onPressed: () => Navigator.of(ctx).pop(),
-                          icon: const Icon(Icons.close),
+    Navigator.of(context).push<void>(
+      PageRouteBuilder<void>(
+        opaque: false,
+        barrierDismissible: true,
+        barrierColor: Colors.black,
+        transitionDuration: const Duration(milliseconds: 220),
+        reverseTransitionDuration: const Duration(milliseconds: 200),
+        pageBuilder: (ctx, animation, secondaryAnimation) => CallbackShortcuts(
+          bindings: {
+            const SingleActivator(LogicalKeyboardKey.escape): () => Navigator.of(ctx).pop(),
+          },
+          child: Focus(
+            autofocus: true,
+            child: Scaffold(
+              backgroundColor: Colors.black,
+              body: Dismissible(
+                key: ValueKey('img_${file.path}'),
+                direction: DismissDirection.down,
+                onDismissed: (_) => Navigator.of(ctx).pop(),
+                child: Stack(
+                  children: [
+                    Center(
+                      child: Hero(
+                        tag: _heroTag,
+                        child: InteractiveViewer(
+                          minScale: 0.6,
+                          maxScale: 4.5,
+                          child: Image.file(file),
                         ),
                       ),
                     ),
-                  ),
-                ],
+                    SafeArea(
+                      child: Align(
+                        alignment: Alignment.topRight,
+                        child: Padding(
+                          padding: const EdgeInsets.all(12),
+                          child: IconButton.filledTonal(
+                            onPressed: () => Navigator.of(ctx).pop(),
+                            icon: const Icon(Icons.close),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ),
           ),
         ),
+        transitionsBuilder: (context, animation, secondaryAnimation, child) =>
+            FadeTransition(opacity: animation, child: child),
       ),
     );
   }
@@ -299,10 +310,13 @@ class _PinnedImageBubbleState extends State<PinnedImageBubble> {
               children: [
                 ConstrainedBox(
                   constraints: constraints,
-                  child: Image.file(
-                    resolved.file,
-                    fit: BoxFit.contain,
-                    gaplessPlayback: true,
+                  child: Hero(
+                    tag: _heroTag,
+                    child: Image.file(
+                      resolved.file,
+                      fit: BoxFit.contain,
+                      gaplessPlayback: true,
+                    ),
                   ),
                 ),
                 if (isAnimatedGif)

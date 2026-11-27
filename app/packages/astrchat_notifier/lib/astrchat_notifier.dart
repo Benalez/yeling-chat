@@ -90,6 +90,55 @@ class AstrchatNotifier {
     }
   }
 
+  static Future<Map<String, dynamic>> getAndroidNotificationDiagnostics({
+    String sound = 'calypso',
+  }) async {
+    try {
+      final raw = await _channel.invokeMethod<dynamic>('getAndroidNotificationDiagnostics', {
+        'sound': sound,
+      });
+      if (raw is Map) {
+        return raw.map((k, v) => MapEntry(k.toString(), v));
+      }
+      return const {};
+    } catch (_) {
+      return const {};
+    }
+  }
+
+  static Future<bool> openAndroidNotificationSettings({
+    String channelId = 'astrchat_messages',
+    String sound = 'calypso',
+  }) async {
+    try {
+      final opened = await _channel.invokeMethod<bool>('openAndroidNotificationSettings', {
+        'channelId': channelId,
+        'sound': sound,
+      });
+      return opened == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<bool> openAndroidAutoStartSettings() async {
+    try {
+      final opened = await _channel.invokeMethod<bool>('openAndroidAutoStartSettings');
+      return opened == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<bool> openAndroidBatterySettings() async {
+    try {
+      final opened = await _channel.invokeMethod<bool>('openAndroidBatterySettings');
+      return opened == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   static Future<Map<String, dynamic>> getAndroidHealthEnv() async {
     try {
       final raw = await _channel.invokeMethod<dynamic>('getAndroidHealthEnv');

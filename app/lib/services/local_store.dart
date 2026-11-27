@@ -198,6 +198,31 @@ class LocalStore {
     await _prefs.setString('yeling_custom_stickers_v1', CustomSticker.encodeList(items));
   }
 
+  List<String> loadStickerCategories() {
+    final raw = _prefs.getString('yeling_sticker_categories_v1');
+    if (raw == null || raw.trim().isEmpty) return const [];
+    try {
+      final decoded = jsonDecode(raw) as List<dynamic>;
+      return decoded
+          .map((e) => e.toString().trim())
+          .where((e) => e.isNotEmpty)
+          .toList();
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  Future<void> saveStickerCategories(List<String> categories) async {
+    final clean = <String>[];
+    for (final c in categories) {
+      final t = c.trim();
+      if (t.isNotEmpty && !clean.contains(t)) {
+        clean.add(t);
+      }
+    }
+    await _prefs.setString('yeling_sticker_categories_v1', jsonEncode(clean));
+  }
+
   Future<File> customStickerFile(String id, String ext) async {
     final docs = await getApplicationDocumentsDirectory();
     final safeExt = ext.startsWith('.') ? ext : '.$ext';

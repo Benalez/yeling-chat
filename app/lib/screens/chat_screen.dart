@@ -12,10 +12,12 @@ import 'package:path_provider/path_provider.dart';
 import 'package:record/record.dart';
 
 import '../models/chat_message.dart';
+import '../models/custom_sticker.dart';
 import '../models/server_profile.dart';
 import '../services/face_catalog.dart';
 import '../services/gateway_client.dart';
 import '../services/notification_service.dart';
+import '../services/sticker_intent.dart';
 import '../theme/yeling_theme.dart';
 import '../widgets/custom_sticker_sheet.dart';
 import '../widgets/message_bubble.dart';
@@ -141,6 +143,8 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   bool _showFaceDrawer = false;
   bool _showToolsDrawer = false;
   bool _hasDraftText = false;
+  String _selectedFaceCategory = '全部';
+  List<CustomSticker> _candidateStickers = const [];
   bool _voiceMode = false;
   bool _recording = false;
   bool _cancelRecordArmed = false;
@@ -213,9 +217,71 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   }
 
   void _onInputChanged() {
-    final hasText = _inputCtrl.text.trim().isNotEmpty;
-    if (hasText != _hasDraftText && mounted) {
-      setState(() => _hasDraftText = hasText);
+    final text = _inputCtrl.text;
+    final hasText = text.trim().isNotEmpty;
+    final candidates = matchCandidateStickers(widget.gateway.customStickers, text);
+    final candidatesChanged = !_sameStickerList(candidates, _candidateStickers);
+    if ((hasText != _hasDraftText || candidatesChanged) && mounted) {
+      setState(() {
+        _hasDraftText = hasText;
+        _candidateStickers = candidates;
+      });
+    }
+  }
+
+  bool _sameStickerList(List<CustomSticker> a, List<CustomSticker> b) {
+    if (identical(a, b)) return true;
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i].id != b[i].id || a[i].mediaId != b[i].mediaId) return false;
+    }
+    return true;
+  }
+
+  Future<void> _handleKeyboardInsertedContent(KeyboardInsertedContent content) async {
+    final bytes = content.data;
+    if (bytes == null || bytes.isEmpty || !mounted) return;
+    final sniffed = sniffImageFormat(bytes);
+    final mime = content.mimeType.toLowerCase();
+    final ext = sniffed?.ext ??
+        (mime.contains('gif')
+            ? '.gif'
+            : mime.contains('webp')
+                ? '.webp'
+                : (mime.contains('jpeg') || mime.contains('jpg'))
+                    ? '.jpg'
+                    : '.png');
+    try {
+      final tmpDir = await getTemporaryDirectory();
+      final tmpFile = File(
+        p.join(tmpDir.path, 'ime_sticker_${DateTime.now().millisecondsSinceEpoch}$ext'),
+      );
+      await tmpFile.writeAsBytes(bytes, flush: true);
+      if (!mounted) return;
+      await _uploadAndSend(tmpFile, kind: 'image');
+    } catch (_) {}
+  }
+
+  Future<void> _sendCandidateSticker(CustomSticker sticker) async {
+    final messenger = ScaffoldMessenger.of(context);
+    final replyId = _replyTarget?.onebotMsgId;
+    _inputCtrl.clear();
+    setState(() {
+      _hasDraftText = false;
+      _candidateStickers = const [];
+      _replyTarget = null;
+    });
+    final ok = await widget.gateway.sendCustomSticker(
+      sticker,
+      replyToMsgId: replyId != null && replyId > 0 ? replyId : null,
+    );
+    if (!mounted) return;
+    if (ok) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _scrollToBottom());
+    } else {
+      messenger.showSnackBar(
+        const SnackBar(content: Text('表情包发送失败，请检查网络或文件')),
+      );
     }
   }
 
@@ -326,6 +392,13 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
 
     if (delta > 0 && tailChanged && !isInitialLoad && !shouldFollowNewMsg) {
       _unreadWhileScrolledUp += delta;
+    }
+    final refreshedCandidates = matchCandidateStickers(
+      widget.gateway.customStickers,
+      _inputCtrl.text,
+    );
+    if (!_sameStickerList(refreshedCandidates, _candidateStickers)) {
+      _candidateStickers = refreshedCandidates;
     }
     setState(() {});
 
@@ -1035,62 +1108,72 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                     ],
                   ),
                 ),
-              if (_searchOpen)
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                  decoration: BoxDecoration(
-                    color: isDark ? YelingTheme.cardDark : Colors.white,
-                    border: Border(
-                      bottom: BorderSide(color: isDark ? Colors.white12 : Colors.black12, width: 0.6),
-                    ),
-                  ),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: TextField(
-                          controller: _searchCtrl,
-                          autofocus: true,
-                          onChanged: _runChatSearch,
-                          decoration: InputDecoration(
-                            hintText: '搜索聊天记录或表情名称…',
-                            isDense: true,
-                            prefixIcon: const Icon(Icons.search, size: 18),
-                            contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                            filled: true,
-                            fillColor: isDark
-                                ? Colors.white.withValues(alpha: 0.06)
-                                : Colors.black.withValues(alpha: 0.04),
-                            border: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(18),
-                              borderSide: BorderSide.none,
+              AnimatedSize(
+                duration: const Duration(milliseconds: 220),
+                curve: Curves.easeOutCubic,
+                alignment: Alignment.topCenter,
+                child: _searchOpen
+                    ? Container(
+                        key: const ValueKey('search_bar_open'),
+                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                        decoration: BoxDecoration(
+                          color: isDark ? YelingTheme.cardDark : Colors.white,
+                          border: Border(
+                            bottom: BorderSide(
+                              color: isDark ? Colors.white12 : Colors.black12,
+                              width: 0.6,
                             ),
                           ),
                         ),
-                      ),
-                      if (_searchCtrl.text.trim().isNotEmpty) ...[
-                        const SizedBox(width: 8),
-                        Text(
-                          _searchMatchIndices.isEmpty
-                              ? '0/0'
-                              : '${_searchCursor + 1}/${_searchMatchIndices.length}',
-                          style: const TextStyle(fontSize: 12),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: TextField(
+                                controller: _searchCtrl,
+                                autofocus: true,
+                                onChanged: _runChatSearch,
+                                decoration: InputDecoration(
+                                  hintText: '搜索聊天记录或表情名称…',
+                                  isDense: true,
+                                  prefixIcon: const Icon(Icons.search, size: 18),
+                                  contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                                  filled: true,
+                                  fillColor: isDark
+                                      ? Colors.white.withValues(alpha: 0.06)
+                                      : Colors.black.withValues(alpha: 0.04),
+                                  border: OutlineInputBorder(
+                                    borderRadius: BorderRadius.circular(18),
+                                    borderSide: BorderSide.none,
+                                  ),
+                                ),
+                              ),
+                            ),
+                            if (_searchCtrl.text.trim().isNotEmpty) ...[
+                              const SizedBox(width: 8),
+                              Text(
+                                _searchMatchIndices.isEmpty
+                                    ? '0/0'
+                                    : '${_searchCursor + 1}/${_searchMatchIndices.length}',
+                                style: const TextStyle(fontSize: 12),
+                              ),
+                              IconButton(
+                                tooltip: '上一条',
+                                visualDensity: VisualDensity.compact,
+                                onPressed: _searchMatchIndices.isEmpty ? null : () => _stepChatSearch(-1),
+                                icon: const Icon(Icons.keyboard_arrow_up_rounded, size: 20),
+                              ),
+                              IconButton(
+                                tooltip: '下一条',
+                                visualDensity: VisualDensity.compact,
+                                onPressed: _searchMatchIndices.isEmpty ? null : () => _stepChatSearch(1),
+                                icon: const Icon(Icons.keyboard_arrow_down_rounded, size: 20),
+                              ),
+                            ],
+                          ],
                         ),
-                        IconButton(
-                          tooltip: '上一条',
-                          visualDensity: VisualDensity.compact,
-                          onPressed: _searchMatchIndices.isEmpty ? null : () => _stepChatSearch(-1),
-                          icon: const Icon(Icons.keyboard_arrow_up_rounded, size: 20),
-                        ),
-                        IconButton(
-                          tooltip: '下一条',
-                          visualDensity: VisualDensity.compact,
-                          onPressed: _searchMatchIndices.isEmpty ? null : () => _stepChatSearch(1),
-                          icon: const Icon(Icons.keyboard_arrow_down_rounded, size: 20),
-                        ),
-                      ],
-                    ],
-                  ),
-                ),
+                      )
+                    : const SizedBox.shrink(key: ValueKey('search_bar_closed')),
+              ),
               Expanded(
                 child: Stack(
                   children: [
@@ -1202,181 +1285,254 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                               },
                             ),
                     ),
-                    if (_activeBanner != null)
-                      Positioned(
-                        top: (widget.activeProfile.isDemo || _searchOpen)
-                            ? 8
-                            : MediaQuery.paddingOf(context).top + kToolbarHeight + 8,
-                        left: 12,
-                        right: 12,
-                        child: Material(
-                          elevation: 6,
-                          color: isDark ? const Color(0xFF232838) : Colors.white,
-                          borderRadius: BorderRadius.circular(16),
-                          child: InkWell(
-                            borderRadius: BorderRadius.circular(16),
-                            onTap: () {
-                              setState(() => _activeBanner = null);
-                              _scrollToBottom();
-                            },
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                              child: Row(
-                                children: [
-                                  YelingAvatar(
-                                    avatarBytes: widget.gateway.botAvatarBytes,
-                                    fallbackText: botName,
-                                    radius: 18,
-                                  ),
-                                  const SizedBox(width: 10),
-                                  Expanded(
-                                    child: Column(
-                                      crossAxisAlignment: CrossAxisAlignment.start,
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                        Row(
-                                          children: [
-                                            Flexible(
-                                              child: Text(
-                                                _activeBanner!.title,
-                                                maxLines: 1,
-                                                overflow: TextOverflow.ellipsis,
-                                                style: const TextStyle(
-                                                  fontSize: 13.5,
-                                                  fontWeight: FontWeight.bold,
+                    Positioned(
+                      top: (widget.activeProfile.isDemo || _searchOpen)
+                          ? 8
+                          : MediaQuery.paddingOf(context).top + kToolbarHeight + 8,
+                      left: 12,
+                      right: 12,
+                      child: IgnorePointer(
+                        ignoring: _activeBanner == null,
+                        child: AnimatedSwitcher(
+                          duration: const Duration(milliseconds: 240),
+                          reverseDuration: const Duration(milliseconds: 200),
+                          switchInCurve: Curves.easeOutCubic,
+                          switchOutCurve: Curves.easeInCubic,
+                          transitionBuilder: (child, anim) => SlideTransition(
+                            position: Tween<Offset>(
+                              begin: const Offset(0, -1.1),
+                              end: Offset.zero,
+                            ).animate(anim),
+                            child: FadeTransition(opacity: anim, child: child),
+                          ),
+                          child: _activeBanner == null
+                              ? const SizedBox.shrink(key: ValueKey('banner_none'))
+                              : Material(
+                                  key: ValueKey('banner_${_activeBanner!.title}_${_activeBanner!.body}'),
+                                  elevation: 6,
+                                  color: isDark ? const Color(0xFF232838) : Colors.white,
+                                  borderRadius: BorderRadius.circular(16),
+                                  child: InkWell(
+                                    borderRadius: BorderRadius.circular(16),
+                                    onTap: () {
+                                      setState(() => _activeBanner = null);
+                                      _scrollToBottom();
+                                    },
+                                    child: Padding(
+                                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                                      child: Row(
+                                        children: [
+                                          YelingAvatar(
+                                            avatarBytes: widget.gateway.botAvatarBytes,
+                                            fallbackText: botName,
+                                            radius: 18,
+                                          ),
+                                          const SizedBox(width: 10),
+                                          Expanded(
+                                            child: Column(
+                                              crossAxisAlignment: CrossAxisAlignment.start,
+                                              mainAxisSize: MainAxisSize.min,
+                                              children: [
+                                                Row(
+                                                  children: [
+                                                    Flexible(
+                                                      child: Text(
+                                                        _activeBanner!.title,
+                                                        maxLines: 1,
+                                                        overflow: TextOverflow.ellipsis,
+                                                        style: const TextStyle(
+                                                          fontSize: 13.5,
+                                                          fontWeight: FontWeight.bold,
+                                                        ),
+                                                      ),
+                                                    ),
+                                                    if (_activeBanner!.isProactive) ...[
+                                                      const SizedBox(width: 6),
+                                                      Container(
+                                                        padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                                                        decoration: BoxDecoration(
+                                                          color: palette.accent.withValues(alpha: 0.16),
+                                                          borderRadius: BorderRadius.circular(6),
+                                                        ),
+                                                        child: Text(
+                                                          '主动推送',
+                                                          style: TextStyle(
+                                                            fontSize: 10,
+                                                            color: palette.accent,
+                                                            fontWeight: FontWeight.w600,
+                                                          ),
+                                                        ),
+                                                      ),
+                                                    ],
+                                                  ],
                                                 ),
-                                              ),
-                                            ),
-                                            if (_activeBanner!.isProactive) ...[
-                                              const SizedBox(width: 6),
-                                              Container(
-                                                padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
-                                                decoration: BoxDecoration(
-                                                  color: palette.accent.withValues(alpha: 0.16),
-                                                  borderRadius: BorderRadius.circular(6),
-                                                ),
-                                                child: Text(
-                                                  '主动推送',
+                                                const SizedBox(height: 2),
+                                                Text(
+                                                  _activeBanner!.body,
+                                                  maxLines: 2,
+                                                  overflow: TextOverflow.ellipsis,
                                                   style: TextStyle(
-                                                    fontSize: 10,
-                                                    color: palette.accent,
-                                                    fontWeight: FontWeight.w600,
+                                                    fontSize: 12.5,
+                                                    color: Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.78),
                                                   ),
                                                 ),
-                                              ),
-                                            ],
-                                          ],
-                                        ),
-                                        const SizedBox(height: 2),
-                                        Text(
-                                          _activeBanner!.body,
-                                          maxLines: 2,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: TextStyle(
-                                            fontSize: 12.5,
-                                            color: Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.78),
+                                              ],
+                                            ),
                                           ),
-                                        ),
-                                      ],
+                                          IconButton(
+                                            visualDensity: VisualDensity.compact,
+                                            onPressed: () => setState(() => _activeBanner = null),
+                                            icon: const Icon(Icons.close, size: 17),
+                                          ),
+                                        ],
+                                      ),
                                     ),
                                   ),
-                                  IconButton(
-                                    visualDensity: VisualDensity.compact,
-                                    onPressed: () => setState(() => _activeBanner = null),
-                                    icon: const Icon(Icons.close, size: 17),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ),
+                                ),
                         ),
                       ),
-                    if (_showScrollToBottom)
-                      Positioned(
-                        right: 16,
-                        bottom: 14,
-                        child: _unreadWhileScrolledUp > 0
-                            ? FilledButton.tonalIcon(
-                                style: FilledButton.styleFrom(
-                                  backgroundColor: palette.cardSurface,
-                                  foregroundColor: palette.accent,
-                                  elevation: 3,
-                                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                                ),
-                                onPressed: () => _scrollToBottom(),
-                                icon: const Icon(Icons.keyboard_arrow_down_rounded, size: 18),
-                                label: Text(
-                                  '${_unreadWhileScrolledUp > 99 ? '99+' : _unreadWhileScrolledUp} 条新消息',
-                                  style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
-                                ),
-                              )
-                            : FloatingActionButton.small(
-                                heroTag: 'scroll_bottom',
-                                backgroundColor: palette.cardSurface,
-                                foregroundColor: palette.accent,
-                                onPressed: () => _scrollToBottom(),
-                                child: const Icon(Icons.keyboard_arrow_down_rounded),
-                              ),
+                    ),
+                    Positioned(
+                      right: 16,
+                      bottom: 14,
+                      child: IgnorePointer(
+                        ignoring: !_showScrollToBottom,
+                        child: AnimatedSwitcher(
+                          duration: const Duration(milliseconds: 200),
+                          reverseDuration: const Duration(milliseconds: 180),
+                          switchInCurve: Curves.easeOutCubic,
+                          switchOutCurve: Curves.easeInCubic,
+                          transitionBuilder: (child, anim) => SlideTransition(
+                            position: Tween<Offset>(
+                              begin: const Offset(0, 0.8),
+                              end: Offset.zero,
+                            ).animate(anim),
+                            child: FadeTransition(opacity: anim, child: child),
+                          ),
+                          child: !_showScrollToBottom
+                              ? const SizedBox.shrink(key: ValueKey('scroll_btn_hidden'))
+                              : (_unreadWhileScrolledUp > 0
+                                  ? FilledButton.tonalIcon(
+                                      key: const ValueKey('scroll_btn_unread'),
+                                      style: FilledButton.styleFrom(
+                                        backgroundColor: palette.cardSurface,
+                                        foregroundColor: palette.accent,
+                                        elevation: 3,
+                                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                                      ),
+                                      onPressed: () => _scrollToBottom(),
+                                      icon: const Icon(Icons.keyboard_arrow_down_rounded, size: 18),
+                                      label: Text(
+                                        '${_unreadWhileScrolledUp > 99 ? '99+' : _unreadWhileScrolledUp} 条新消息',
+                                        style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+                                      ),
+                                    )
+                                  : FloatingActionButton.small(
+                                      key: const ValueKey('scroll_btn_plain'),
+                                      heroTag: 'scroll_bottom',
+                                      backgroundColor: palette.cardSurface,
+                                      foregroundColor: palette.accent,
+                                      onPressed: () => _scrollToBottom(),
+                                      child: const Icon(Icons.keyboard_arrow_down_rounded),
+                                    )),
+                        ),
                       ),
+                    ),
                   ],
                 ),
               ),
               if (_uploading) const LinearProgressIndicator(minHeight: 2),
-              if (_recording)
-                Container(
-                  width: double.infinity,
-                  color: (_cancelRecordArmed ? Colors.redAccent : palette.accent).withValues(alpha: 0.14),
-                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      Icon(
-                        _cancelRecordArmed ? Icons.delete_outline : Icons.graphic_eq,
-                        size: 18,
-                        color: _cancelRecordArmed ? Colors.redAccent : palette.accent,
-                      ),
-                      const SizedBox(width: 8),
-                      Text(
-                        _cancelRecordArmed
-                            ? '松手取消发送'
-                            : '录音中 ${_formatRecSeconds(_recordingSeconds)} · 上滑取消',
-                        style: TextStyle(
-                          fontSize: 13,
-                          fontWeight: FontWeight.w600,
-                          color: _cancelRecordArmed ? Colors.redAccent : palette.accent,
+              AnimatedSize(
+                duration: const Duration(milliseconds: 180),
+                curve: Curves.easeOutCubic,
+                alignment: Alignment.bottomCenter,
+                child: _recording
+                    ? Container(
+                        width: double.infinity,
+                        color: (_cancelRecordArmed ? Colors.redAccent : palette.accent).withValues(alpha: 0.14),
+                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            Icon(
+                              _cancelRecordArmed ? Icons.delete_outline : Icons.graphic_eq,
+                              size: 18,
+                              color: _cancelRecordArmed ? Colors.redAccent : palette.accent,
+                            ),
+                            const SizedBox(width: 8),
+                            Text(
+                              _cancelRecordArmed
+                                  ? '松手取消发送'
+                                  : '录音中 ${_formatRecSeconds(_recordingSeconds)} · 上滑取消',
+                              style: TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.w600,
+                                color: _cancelRecordArmed ? Colors.redAccent : palette.accent,
+                              ),
+                            ),
+                          ],
                         ),
-                      ),
-                    ],
-                  ),
-                ),
-              if (_replyTarget != null)
-                Container(
-                  color: isDark ? Colors.white.withValues(alpha: 0.06) : Colors.black.withValues(alpha: 0.05),
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                  child: Row(
-                    children: [
-                      Icon(Icons.reply, size: 16, color: palette.accent),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          '引用 ${_replyTarget!.senderName}: ${_replyTarget!.quotePreview}',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(fontSize: 12.5),
+                      )
+                    : const SizedBox.shrink(),
+              ),
+              AnimatedSize(
+                duration: const Duration(milliseconds: 180),
+                curve: Curves.easeOutCubic,
+                alignment: Alignment.bottomCenter,
+                child: _replyTarget != null
+                    ? Container(
+                        color: isDark ? Colors.white.withValues(alpha: 0.06) : Colors.black.withValues(alpha: 0.05),
+                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                        child: Row(
+                          children: [
+                            Icon(Icons.reply, size: 16, color: palette.accent),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                '引用 ${_replyTarget!.senderName}: ${_replyTarget!.quotePreview}',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(fontSize: 12.5),
+                              ),
+                            ),
+                            IconButton(
+                              padding: EdgeInsets.zero,
+                              constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                              icon: const Icon(Icons.close, size: 18),
+                              onPressed: () => setState(() => _replyTarget = null),
+                            ),
+                          ],
                         ),
-                      ),
-                      IconButton(
-                        padding: EdgeInsets.zero,
-                        constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
-                        icon: const Icon(Icons.close, size: 18),
-                        onPressed: () => setState(() => _replyTarget = null),
-                      ),
-                    ],
-                  ),
-                ),
+                      )
+                    : const SizedBox.shrink(),
+              ),
+              _buildCandidateStickerStrip(),
               _buildComposer(),
-              if (_showFaceDrawer) _buildFaceDrawer(),
-              if (_showToolsDrawer) _buildToolsDrawer(),
+              ClipRect(
+                child: AnimatedSize(
+                  duration: const Duration(milliseconds: 220),
+                  curve: Curves.easeOutCubic,
+                  alignment: Alignment.bottomCenter,
+                  child: AnimatedSwitcher(
+                    duration: const Duration(milliseconds: 200),
+                    reverseDuration: const Duration(milliseconds: 180),
+                    switchInCurve: Curves.easeOutCubic,
+                    switchOutCurve: Curves.easeInCubic,
+                    transitionBuilder: (child, anim) => SlideTransition(
+                      position: Tween<Offset>(
+                        begin: const Offset(0, 1),
+                        end: Offset.zero,
+                      ).animate(anim),
+                      child: FadeTransition(opacity: anim, child: child),
+                    ),
+                    child: _showFaceDrawer
+                        ? KeyedSubtree(key: const ValueKey('drawer_face'), child: _buildFaceDrawer())
+                        : _showToolsDrawer
+                            ? KeyedSubtree(key: const ValueKey('drawer_tools'), child: _buildToolsDrawer())
+                            : const SizedBox.shrink(key: ValueKey('drawer_none')),
+                  ),
+                ),
+              ),
             ],
           ),
         ),
@@ -1461,6 +1617,16 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                             minLines: 1,
                             maxLines: 5,
                             textInputAction: _isDesktop ? TextInputAction.newline : TextInputAction.send,
+                            contentInsertionConfiguration: ContentInsertionConfiguration(
+                              allowedMimeTypes: const [
+                                'image/gif',
+                                'image/webp',
+                                'image/png',
+                                'image/jpeg',
+                                'image/*',
+                              ],
+                              onContentInserted: _handleKeyboardInsertedContent,
+                            ),
                             onTap: () {
                               if (_showFaceDrawer || _showToolsDrawer) {
                                 setState(() {
@@ -1558,16 +1724,66 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     );
   }
 
+  Widget _buildCandidateStickerStrip() {
+    final show = !_voiceMode && _candidateStickers.isNotEmpty;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return ClipRect(
+      child: AnimatedSize(
+        duration: const Duration(milliseconds: 180),
+        curve: Curves.easeOutCubic,
+        alignment: Alignment.bottomCenter,
+        child: AnimatedSwitcher(
+          duration: const Duration(milliseconds: 160),
+          reverseDuration: const Duration(milliseconds: 140),
+          transitionBuilder: (child, anim) => SlideTransition(
+            position: Tween<Offset>(
+              begin: const Offset(0, 1),
+              end: Offset.zero,
+            ).animate(anim),
+            child: FadeTransition(opacity: anim, child: child),
+          ),
+          child: !show
+              ? const SizedBox.shrink(key: ValueKey('candidate_strip_empty'))
+              : Container(
+                  key: const ValueKey('candidate_strip_active'),
+                  height: 82,
+                  decoration: BoxDecoration(
+                    color: (isDark ? YelingTheme.cardDark : Colors.white).withValues(alpha: 0.94),
+                    border: Border(
+                      top: BorderSide(color: isDark ? Colors.white12 : Colors.black12, width: 0.6),
+                    ),
+                  ),
+                  child: ListView.separated(
+                    scrollDirection: Axis.horizontal,
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                    itemCount: _candidateStickers.length,
+                    separatorBuilder: (_, __) => const SizedBox(width: 8),
+                    itemBuilder: (_, idx) {
+                      final sticker = _candidateStickers[idx];
+                      return _CandidateStickerTile(
+                        gateway: widget.gateway,
+                        sticker: sticker,
+                        onTap: () => _sendCandidateSticker(sticker),
+                      );
+                    },
+                  ),
+                ),
+        ),
+      ),
+    );
+  }
+
   Widget _buildFaceDrawer() {
     final palette = YelingPaletteExtension.of(context);
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final wide = MediaQuery.sizeOf(context).width >= 680;
+    final filteredFaces = FaceCatalog.byCategory(_selectedFaceCategory);
     return SafeArea(
       top: false,
       child: DefaultTabController(
         length: 2,
         child: Container(
-          height: 244,
+          height: 256,
           decoration: BoxDecoration(
             border: Border(
               top: BorderSide(color: isDark ? Colors.white12 : Colors.black12, width: 0.6),
@@ -1590,12 +1806,32 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                   children: [
                     Column(
                       children: [
+                        SizedBox(
+                          height: 34,
+                          child: ListView(
+                            scrollDirection: Axis.horizontal,
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
+                            children: [
+                              for (final cat in FaceCatalog.categories)
+                                Padding(
+                                  padding: const EdgeInsets.only(right: 6),
+                                  child: ChoiceChip(
+                                    label: Text(cat, style: const TextStyle(fontSize: 11.5)),
+                                    selected: _selectedFaceCategory == cat,
+                                    visualDensity: VisualDensity.compact,
+                                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                    onSelected: (_) => setState(() => _selectedFaceCategory = cat),
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
                         if (FaceCatalog.recentFaces.isNotEmpty)
                           SizedBox(
-                            height: 44,
+                            height: 40,
                             child: ListView(
                               scrollDirection: Axis.horizontal,
-                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
                               children: [
                                 Center(
                                   child: Padding(
@@ -1635,9 +1871,9 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                               mainAxisSpacing: 6,
                               crossAxisSpacing: 6,
                             ),
-                            itemCount: FaceCatalog.items.length,
+                            itemCount: filteredFaces.length,
                             itemBuilder: (_, i) {
-                              final face = FaceCatalog.items[i];
+                              final face = filteredFaces[i];
                               return InkWell(
                                 borderRadius: BorderRadius.circular(10),
                                 onTap: () {
@@ -1771,6 +2007,95 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
               ),
             );
           },
+        ),
+      ),
+    );
+  }
+}
+
+class _CandidateStickerTile extends StatefulWidget {
+  const _CandidateStickerTile({
+    required this.gateway,
+    required this.sticker,
+    required this.onTap,
+  });
+
+  final GatewayClient gateway;
+  final CustomSticker sticker;
+  final VoidCallback onTap;
+
+  @override
+  State<_CandidateStickerTile> createState() => _CandidateStickerTileState();
+}
+
+class _CandidateStickerTileState extends State<_CandidateStickerTile> {
+  late Future<File?> _fileFuture;
+
+  @override
+  void initState() {
+    super.initState();
+    _fileFuture = widget.gateway.ensureStickerFile(widget.sticker);
+  }
+
+  @override
+  void didUpdateWidget(covariant _CandidateStickerTile oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.sticker.id != widget.sticker.id ||
+        oldWidget.sticker.mediaId != widget.sticker.mediaId ||
+        oldWidget.sticker.localPath != widget.sticker.localPath) {
+      _fileFuture = widget.gateway.ensureStickerFile(widget.sticker);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final tag = widget.sticker.semanticName.isNotEmpty
+        ? widget.sticker.semanticName
+        : widget.sticker.displayLabel;
+    return Material(
+      color: isDark ? const Color(0xFF1F2433) : const Color(0xFFF3F4F8),
+      borderRadius: BorderRadius.circular(10),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(10),
+        onTap: widget.onTap,
+        child: Container(
+          width: 66,
+          padding: const EdgeInsets.all(4),
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              Padding(
+                padding: EdgeInsets.only(bottom: tag.isNotEmpty ? 14 : 0),
+                child: FutureBuilder<File?>(
+                  future: _fileFuture,
+                  builder: (context, snap) {
+                    final f = snap.data;
+                    if (f == null || !f.existsSync()) {
+                      return const Center(child: Icon(Icons.emoji_emotions_outlined, size: 20));
+                    }
+                    return Image.file(f, fit: BoxFit.contain, gaplessPlayback: true);
+                  },
+                ),
+              ),
+              if (tag.isNotEmpty)
+                Positioned(
+                  left: 0,
+                  right: 0,
+                  bottom: 0,
+                  child: Text(
+                    tag,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      fontSize: 9.5,
+                      color: isDark ? Colors.white70 : Colors.black87,
+                    ),
+                  ),
+                ),
+            ],
+          ),
         ),
       ),
     );

@@ -65,6 +65,7 @@ Future<int> pickAndAddCustomStickers(
   BuildContext context,
   GatewayClient client, {
   bool gifFileMode = false,
+  String category = '',
 }) async {
   bool useFileMode = gifFileMode;
   if (!gifFileMode) {
@@ -142,6 +143,7 @@ Future<int> pickAndAddCustomStickers(
       final saved = await client.addCustomStickerFromFile(
         entry.file,
         label: label,
+        category: category,
         originalFilename: entry.originalName,
       );
       if (saved != null) {
@@ -185,7 +187,154 @@ class CustomStickerGrid extends StatefulWidget {
 }
 
 class _CustomStickerGridState extends State<CustomStickerGrid> {
+  static const String _allKey = '__all__';
+  static const String _uncategorizedKey = '__uncategorized__';
+
   bool _manageMode = false;
+  String _selectedCategory = _allKey;
+
+  Future<String?> _promptCategoryNameDialog({
+    String initialName = '',
+    String title = '新建表情包分类',
+  }) async {
+    final ctrl = TextEditingController(text: initialName);
+    try {
+      return await showDialog<String>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: Text(title, style: const TextStyle(fontSize: 16)),
+          content: TextField(
+            controller: ctrl,
+            autofocus: true,
+            maxLength: 16,
+            decoration: const InputDecoration(
+              labelText: '分类名称（如：日常、猫猫、搞怪、深夜）',
+              border: OutlineInputBorder(),
+            ),
+            onSubmitted: (v) => Navigator.pop(ctx, v.trim()),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, null), child: const Text('取消')),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
+              child: const Text('确定'),
+            ),
+          ],
+        ),
+      );
+    } finally {
+      ctrl.dispose();
+    }
+  }
+
+  Future<void> _createAndSelectCategory() async {
+    final created = await _promptCategoryNameDialog(title: '新建表情包分类');
+    if (created == null || created.trim().isEmpty || !mounted) return;
+    final clean = created.trim();
+    await widget.client.addStickerCategory(clean);
+    if (!mounted) return;
+    setState(() => _selectedCategory = clean);
+  }
+
+  Future<void> _openCategoryMenu(String cat) async {
+    final action = await showModalBottomSheet<String>(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.folder_outlined),
+              title: Text('分类「$cat」', style: const TextStyle(fontWeight: FontWeight.bold)),
+            ),
+            const Divider(height: 1),
+            ListTile(
+              leading: const Icon(Icons.drive_file_rename_outline),
+              title: const Text('重命名分类'),
+              onTap: () => Navigator.pop(ctx, 'rename'),
+            ),
+            ListTile(
+              leading: const Icon(Icons.delete_outline, color: Colors.redAccent),
+              title: const Text('删除分类（表情保留到默认）', style: TextStyle(color: Colors.redAccent)),
+              onTap: () => Navigator.pop(ctx, 'delete'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (!mounted || action == null) return;
+    if (action == 'rename') {
+      final next = await _promptCategoryNameDialog(initialName: cat, title: '重命名分类');
+      if (next == null || next.trim().isEmpty || !mounted) return;
+      final clean = next.trim();
+      await widget.client.renameStickerCategory(cat, clean);
+      if (mounted && _selectedCategory == cat) {
+        setState(() => _selectedCategory = clean);
+      }
+    } else if (action == 'delete') {
+      await widget.client.deleteStickerCategory(cat);
+      if (mounted && _selectedCategory == cat) {
+        setState(() => _selectedCategory = _allKey);
+      }
+    }
+  }
+
+  Future<void> _pickStickerCategory(CustomSticker sticker) async {
+    final cats = widget.client.stickerCategories;
+    final chosen = await showModalBottomSheet<String>(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Padding(
+              padding: EdgeInsets.fromLTRB(16, 4, 16, 8),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: Text(
+                  '移动表情到分类',
+                  style: TextStyle(fontSize: 15.5, fontWeight: FontWeight.bold),
+                ),
+              ),
+            ),
+            ListTile(
+              leading: const Icon(Icons.label_off_outlined),
+              title: const Text('默认（未分类）'),
+              trailing: sticker.category.trim().isEmpty ? const Icon(Icons.check, size: 18) : null,
+              onTap: () => Navigator.pop(ctx, ''),
+            ),
+            for (final c in cats)
+              ListTile(
+                leading: const Icon(Icons.folder_outlined),
+                title: Text(c),
+                trailing: sticker.category.trim() == c ? const Icon(Icons.check, size: 18) : null,
+                onTap: () => Navigator.pop(ctx, c),
+              ),
+            ListTile(
+              leading: const Icon(Icons.create_new_folder_outlined),
+              title: const Text('+ 新建分类并移入'),
+              onTap: () => Navigator.pop(ctx, '__new__'),
+            ),
+            const SizedBox(height: 8),
+          ],
+        ),
+      ),
+    );
+    if (!mounted || chosen == null) return;
+    var target = chosen;
+    if (chosen == '__new__') {
+      final created = await _promptCategoryNameDialog(title: '新建分类并移入');
+      if (created == null || created.trim().isEmpty || !mounted) return;
+      target = created.trim();
+    }
+    await widget.client.setCustomStickerCategory(sticker, target);
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(target.isEmpty ? '已移回默认分类' : '已移至「$target」')),
+    );
+  }
 
   Future<void> _renameSticker(CustomSticker sticker) async {
     final next = await promptStickerNameDialog(
@@ -236,9 +385,7 @@ class _CustomStickerGridState extends State<CustomStickerGrid> {
               leading: Icon(sticker.isGif ? Icons.gif_box_outlined : Icons.emoji_emotions_outlined),
               title: Text(sticker.displayLabel, style: const TextStyle(fontWeight: FontWeight.bold)),
               subtitle: Text(
-                sticker.hasMeaningfulName
-                    ? 'AI 意图名称：「${sticker.semanticName}」（优先按名称识别）'
-                    : '尚未命名（发送时按原图识别，建议命名以提升准确率）',
+                '${sticker.hasMeaningfulName ? 'AI 意图名称：「${sticker.semanticName}」' : '尚未命名（建议命名）'} · 分类：${sticker.displayCategory}',
               ),
             ),
             const Divider(height: 1),
@@ -251,6 +398,11 @@ class _CustomStickerGridState extends State<CustomStickerGrid> {
               leading: const Icon(Icons.drive_file_rename_outline),
               title: const Text('编辑表情名称（AI 意图识别）'),
               onTap: () => Navigator.pop(ctx, 'rename'),
+            ),
+            ListTile(
+              leading: const Icon(Icons.folder_open_outlined),
+              title: const Text('移动到分类'),
+              onTap: () => Navigator.pop(ctx, 'category'),
             ),
             ListTile(
               leading: const Icon(Icons.delete_outline, color: Colors.redAccent),
@@ -266,6 +418,8 @@ class _CustomStickerGridState extends State<CustomStickerGrid> {
       await widget.onSelectSticker(sticker);
     } else if (action == 'rename') {
       await _renameSticker(sticker);
+    } else if (action == 'category') {
+      await _pickStickerCategory(sticker);
     } else if (action == 'delete') {
       await _confirmDelete(sticker);
     }
@@ -276,9 +430,26 @@ class _CustomStickerGridState extends State<CustomStickerGrid> {
     return AnimatedBuilder(
       animation: widget.client,
       builder: (context, _) {
-        final stickers = widget.client.customStickers;
+        final allStickers = widget.client.customStickers;
+        final categories = widget.client.stickerCategories;
         final palette = YelingPaletteExtension.of(context);
         final dark = Theme.of(context).brightness == Brightness.dark;
+
+        final validCatSet = categories.toSet();
+        var effectiveCat = _selectedCategory;
+        if (effectiveCat != _allKey &&
+            effectiveCat != _uncategorizedKey &&
+            !validCatSet.contains(effectiveCat)) {
+          effectiveCat = _allKey;
+        }
+        final stickers = effectiveCat == _allKey
+            ? allStickers
+            : effectiveCat == _uncategorizedKey
+                ? allStickers.where((s) => s.category.trim().isEmpty).toList()
+                : allStickers.where((s) => s.category.trim() == effectiveCat).toList();
+        final uncategorizedCount = allStickers.where((s) => s.category.trim().isEmpty).length;
+        final activeImportCategory =
+            (effectiveCat != _allKey && effectiveCat != _uncategorizedKey) ? effectiveCat : '';
 
         return Column(
           children: [
@@ -287,14 +458,14 @@ class _CustomStickerGridState extends State<CustomStickerGrid> {
               child: Row(
                 children: [
                   Text(
-                    '我的表情包 (${stickers.length})',
+                    '我的表情包 (${allStickers.length})',
                     style: TextStyle(
                       fontSize: 12,
                       color: dark ? Colors.white60 : Colors.black54,
                     ),
                   ),
                   const Spacer(),
-                  if (stickers.isNotEmpty)
+                  if (allStickers.isNotEmpty)
                     TextButton.icon(
                       onPressed: () => setState(() => _manageMode = !_manageMode),
                       icon: Icon(_manageMode ? Icons.check : Icons.edit_outlined, size: 15),
@@ -305,13 +476,74 @@ class _CustomStickerGridState extends State<CustomStickerGrid> {
                       ),
                     ),
                   FilledButton.tonalIcon(
-                    onPressed: () => pickAndAddCustomStickers(context, widget.client),
+                    onPressed: () => pickAndAddCustomStickers(
+                      context,
+                      widget.client,
+                      category: activeImportCategory,
+                    ),
                     icon: const Icon(Icons.add_photo_alternate_outlined, size: 15),
-                    label: const Text('导入/GIF', style: TextStyle(fontSize: 12)),
+                    label: Text(
+                      activeImportCategory.isNotEmpty ? '导入到$activeImportCategory' : '导入/GIF',
+                      style: const TextStyle(fontSize: 12),
+                    ),
                     style: FilledButton.styleFrom(
                       visualDensity: VisualDensity.compact,
                       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                     ),
+                  ),
+                ],
+              ),
+            ),
+            SizedBox(
+              height: 36,
+              child: ListView(
+                scrollDirection: Axis.horizontal,
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.only(right: 6),
+                    child: ChoiceChip(
+                      label: Text('全部 (${allStickers.length})', style: const TextStyle(fontSize: 11.5)),
+                      selected: effectiveCat == _allKey,
+                      visualDensity: VisualDensity.compact,
+                      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      onSelected: (_) => setState(() => _selectedCategory = _allKey),
+                    ),
+                  ),
+                  for (final cat in categories)
+                    Padding(
+                      padding: const EdgeInsets.only(right: 6),
+                      child: GestureDetector(
+                        onLongPress: () => _openCategoryMenu(cat),
+                        child: ChoiceChip(
+                          label: Text(
+                            '$cat (${allStickers.where((s) => s.category.trim() == cat).length})',
+                            style: const TextStyle(fontSize: 11.5),
+                          ),
+                          selected: effectiveCat == cat,
+                          visualDensity: VisualDensity.compact,
+                          materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          onSelected: (_) => setState(() => _selectedCategory = cat),
+                        ),
+                      ),
+                    ),
+                  if (categories.isNotEmpty && uncategorizedCount > 0)
+                    Padding(
+                      padding: const EdgeInsets.only(right: 6),
+                      child: ChoiceChip(
+                        label: Text('默认 ($uncategorizedCount)', style: const TextStyle(fontSize: 11.5)),
+                        selected: effectiveCat == _uncategorizedKey,
+                        visualDensity: VisualDensity.compact,
+                        materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        onSelected: (_) => setState(() => _selectedCategory = _uncategorizedKey),
+                      ),
+                    ),
+                  ActionChip(
+                    avatar: const Icon(Icons.add, size: 14),
+                    label: const Text('分类', style: TextStyle(fontSize: 11.5)),
+                    visualDensity: VisualDensity.compact,
+                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    onPressed: _createAndSelectCategory,
                   ),
                 ],
               ),
@@ -325,7 +557,9 @@ class _CustomStickerGridState extends State<CustomStickerGrid> {
                           mainAxisSize: MainAxisSize.min,
                           children: [
                             Text(
-                              '还没有自定义表情包\n点右上角「导入/GIF」添加动图或静图，长按表情可命名（AI 会优先读取名称识别意图）',
+                              allStickers.isEmpty
+                                  ? '还没有自定义表情包\n点右上角「导入/GIF」添加动图或静图，长按表情可命名与分类'
+                                  : '「$effectiveCat」分类下暂无表情\n可长按任意表情选择「移动到分类」或直接点击右上角导入',
                               textAlign: TextAlign.center,
                               style: TextStyle(
                                 fontSize: 12,

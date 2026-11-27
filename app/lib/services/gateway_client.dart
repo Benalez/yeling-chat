@@ -98,6 +98,7 @@ class GatewayClient extends ChangeNotifier {
   final Map<int, ChatMessage> _byOnebotId = {};
   final Set<int> _seenSeqIds = {};
   final List<CustomSticker> _customStickers = [];
+  final List<String> _stickerCategories = [];
   final Map<String, List<String>> _messageReactions = {};
   final List<Timer> _proactiveTimers = [];
   final StreamController<String> _pokeController = StreamController.broadcast();
@@ -120,6 +121,23 @@ class GatewayClient extends ChangeNotifier {
   ServerProfile? get profile => _profile;
   List<ChatMessage> get messages => List.unmodifiable(_messages);
   List<CustomSticker> get customStickers => List.unmodifiable(_customStickers);
+  List<String> get stickerCategories {
+    final seen = <String>{};
+    final out = <String>[];
+    for (final raw in _stickerCategories) {
+      final clean = raw.trim();
+      if (clean.isNotEmpty && clean != '全部' && clean != '默认' && clean != '未分类' && seen.add(clean)) {
+        out.add(clean);
+      }
+    }
+    for (final s in _customStickers) {
+      final clean = s.category.trim();
+      if (clean.isNotEmpty && clean != '全部' && clean != '默认' && clean != '未分类' && seen.add(clean)) {
+        out.add(clean);
+      }
+    }
+    return List.unmodifiable(out);
+  }
   Stream<String> get onPoke => _pokeController.stream;
 
   ChatMessage? findByOnebotId(int? id) => id == null ? null : _byOnebotId[id];
@@ -232,6 +250,9 @@ class GatewayClient extends ChangeNotifier {
     _customStickers
       ..clear()
       ..addAll(store.loadCustomStickers());
+    _stickerCategories
+      ..clear()
+      ..addAll(store.loadStickerCategories());
     final cached = await store.loadMessages(profile.id, limit: 250);
     for (final msg in cached) {
       _insertLocalMessage(msg, persist: false);
@@ -776,6 +797,8 @@ class GatewayClient extends ChangeNotifier {
     final prof = _profile;
     final client = _httpClient;
     if (prof == null || prof.isDemo || client == null) return;
+    final startSeq = latestSeqId;
+    final newlySyncedBotMsgs = <ChatMessage>[];
     try {
       var cursor = latestSeqId;
       var hasMore = true;
@@ -792,6 +815,9 @@ class GatewayClient extends ChangeNotifier {
         final parsed = rawList.whereType<Map<String, dynamic>>().map(ChatMessage.fromGatewayJson).toList();
         if (parsed.isNotEmpty) {
           for (final msg in parsed) {
+            if (!msg.isUser && msg.seqId > startSeq && !_seenSeqIds.contains(msg.seqId)) {
+              newlySyncedBotMsgs.add(msg);
+            }
             _insertLocalMessage(msg, persist: false);
             if (msg.seqId > cursor) cursor = msg.seqId;
           }
@@ -801,8 +827,31 @@ class GatewayClient extends ChangeNotifier {
         if (serverLatest > latestSeqId) latestSeqId = serverLatest;
         hasMore = body['has_more'] == true && parsed.isNotEmpty;
       }
-      if (_messages.isNotEmpty && latestSeqId > lastReadSeqId) {
+      if (_isForeground && _messages.isNotEmpty && latestSeqId > lastReadSeqId) {
         await markRead(latestSeqId);
+      }
+      if (!_isForeground && startSeq > 0 && newlySyncedBotMsgs.isNotEmpty) {
+        final remoteHandlesMobileBg =
+            pushConfigured && !isDemoMode && _isIos && !_iosKeepAliveActive;
+        if (_androidKeepAliveActive || _iosKeepAliveActive || !remoteHandlesMobileBg) {
+          final latestBot = newlySyncedBotMsgs.last;
+          unawaited(
+            NotificationService.instance
+                .showNotification(
+                  title: latestBot.senderName.isNotEmpty ? latestBot.senderName : prof.botName,
+                  body: latestBot.quotePreview,
+                )
+                .then((shown) {
+                  if (shown && _isIos && latestBot.seqId > 0 && !isDemoMode) {
+                    try {
+                      _ws?.sink.add(
+                        jsonEncode({'type': 'local_notified', 'seq_id': latestBot.seqId}),
+                      );
+                    } catch (_) {}
+                  }
+                }),
+          );
+        }
       }
       notifyListeners();
     } catch (e) {
@@ -1774,8 +1823,13 @@ class GatewayClient extends ChangeNotifier {
       final key = parsed.mediaId.isNotEmpty ? parsed.mediaId : parsed.id;
       if (!seenRemote.add(key)) continue;
       final prev = existingByKey[key] ?? existingByKey[parsed.id];
-      if (prev != null && prev.localPath.isNotEmpty) {
-        parsed = parsed.copyWith(localPath: prev.localPath);
+      if (prev != null) {
+        if (prev.localPath.isNotEmpty) {
+          parsed = parsed.copyWith(localPath: prev.localPath);
+        }
+        if (parsed.category.isEmpty && prev.category.isNotEmpty) {
+          parsed = parsed.copyWith(category: prev.category);
+        }
       }
       merged.add(parsed);
     }
@@ -1795,6 +1849,7 @@ class GatewayClient extends ChangeNotifier {
   Future<CustomSticker?> addCustomStickerFromFile(
     File sourceFile, {
     String label = '',
+    String category = '',
     String originalFilename = '',
   }) async {
     if (!await sourceFile.exists()) return null;
@@ -1823,6 +1878,14 @@ class GatewayClient extends ChangeNotifier {
     final resolvedLabel = label.trim().isNotEmpty
         ? label.trim()
         : extractMeaningfulStickerName(filename: sourceBase);
+    final cleanCategory = category.trim();
+    if (cleanCategory.isNotEmpty &&
+        cleanCategory != '全部' &&
+        cleanCategory != '默认' &&
+        !_stickerCategories.contains(cleanCategory)) {
+      _stickerCategories.add(cleanCategory);
+      await store.saveStickerCategories(_stickerCategories);
+    }
     final nowSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
     var filename = sourceBase.isNotEmpty ? sourceBase : 'sticker$ext';
     if (!filename.toLowerCase().endsWith(ext)) {
@@ -1832,6 +1895,7 @@ class GatewayClient extends ChangeNotifier {
     var sticker = CustomSticker(
       id: localId,
       label: resolvedLabel,
+      category: cleanCategory,
       localPath: permFile.path,
       filename: filename,
       mimeType: resolvedMime,
@@ -1845,6 +1909,7 @@ class GatewayClient extends ChangeNotifier {
         final uri = Uri.parse('${prof.httpBaseUrl}/api/v1/stickers').replace(
           queryParameters: {
             if (resolvedLabel.isNotEmpty) 'label': resolvedLabel,
+            if (cleanCategory.isNotEmpty) 'category': cleanCategory,
           },
         );
         final req = http.MultipartRequest('POST', uri);
@@ -1856,7 +1921,12 @@ class GatewayClient extends ChangeNotifier {
           final body = jsonDecode(res.body) as Map<String, dynamic>;
           final created = body['sticker'];
           if (created is Map<String, dynamic>) {
-            sticker = CustomSticker.fromJson(created).copyWith(localPath: permFile.path);
+            sticker = CustomSticker.fromJson(created).copyWith(
+              localPath: permFile.path,
+              category: (created['category'] ?? '').toString().trim().isNotEmpty
+                  ? created['category'].toString().trim()
+                  : cleanCategory,
+            );
           }
           _customStickers.removeWhere(
             (s) => s.id == sticker.id || (sticker.mediaId.isNotEmpty && s.mediaId == sticker.mediaId),
@@ -1872,6 +1942,88 @@ class GatewayClient extends ChangeNotifier {
     await store.saveCustomStickers(_customStickers);
     notifyListeners();
     return sticker;
+  }
+
+  Future<void> addStickerCategory(String name) async {
+    final clean = name.trim();
+    if (clean.isEmpty || clean == '全部' || clean == '默认' || clean == '未分类') return;
+    if (!_stickerCategories.contains(clean)) {
+      _stickerCategories.add(clean);
+      await store.saveStickerCategories(_stickerCategories);
+      notifyListeners();
+    }
+  }
+
+  Future<void> renameStickerCategory(String oldName, String newName) async {
+    final from = oldName.trim();
+    final to = newName.trim();
+    if (from.isEmpty || to.isEmpty || from == to || to == '全部' || to == '默认' || to == '未分类') {
+      return;
+    }
+    final catIdx = _stickerCategories.indexOf(from);
+    if (catIdx != -1) {
+      if (_stickerCategories.contains(to)) {
+        _stickerCategories.removeAt(catIdx);
+      } else {
+        _stickerCategories[catIdx] = to;
+      }
+    } else if (!_stickerCategories.contains(to)) {
+      _stickerCategories.add(to);
+    }
+    for (var i = 0; i < _customStickers.length; i++) {
+      if (_customStickers[i].category.trim() == from) {
+        _customStickers[i] = _customStickers[i].copyWith(category: to);
+      }
+    }
+    await store.saveStickerCategories(_stickerCategories);
+    await store.saveCustomStickers(_customStickers);
+    notifyListeners();
+  }
+
+  Future<void> deleteStickerCategory(String name) async {
+    final target = name.trim();
+    if (target.isEmpty) return;
+    _stickerCategories.removeWhere((c) => c.trim() == target);
+    for (var i = 0; i < _customStickers.length; i++) {
+      if (_customStickers[i].category.trim() == target) {
+        _customStickers[i] = _customStickers[i].copyWith(category: '');
+      }
+    }
+    await store.saveStickerCategories(_stickerCategories);
+    await store.saveCustomStickers(_customStickers);
+    notifyListeners();
+  }
+
+  Future<bool> setCustomStickerCategory(CustomSticker sticker, String category) async {
+    final clean = (category.trim() == '全部' || category.trim() == '默认' || category.trim() == '未分类')
+        ? ''
+        : category.trim();
+    if (clean.isNotEmpty && !_stickerCategories.contains(clean)) {
+      _stickerCategories.add(clean);
+      await store.saveStickerCategories(_stickerCategories);
+    }
+    final idx = _customStickers.indexWhere(
+      (s) => s.id == sticker.id || (sticker.mediaId.isNotEmpty && s.mediaId == sticker.mediaId),
+    );
+    if (idx != -1) {
+      _customStickers[idx] = _customStickers[idx].copyWith(category: clean);
+      await store.saveCustomStickers(_customStickers);
+      notifyListeners();
+    }
+
+    final prof = _profile;
+    final targetId = sticker.mediaId.isNotEmpty ? sticker.mediaId : sticker.id;
+    if (prof != null && !prof.isDemo && targetId.isNotEmpty && !targetId.startsWith('demo_')) {
+      _ensureHttpClient();
+      try {
+        await _httpClient!.patch(
+          Uri.parse('${prof.httpBaseUrl}/api/v1/stickers/$targetId'),
+          headers: {..._authHeaders, 'Content-Type': 'application/json'},
+          body: jsonEncode({'label': sticker.label, 'category': clean}),
+        );
+      } catch (_) {}
+    }
+    return true;
   }
 
   Future<bool> renameCustomSticker(CustomSticker sticker, String nextLabel) async {
