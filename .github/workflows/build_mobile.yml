@@ -47,13 +47,11 @@ jobs:
             signing_kts = """    signingConfigs {
                     create("release") {
                         val propsFile = rootProject.file("key.properties")
-                        val props = HashMap<String, String>()
-                        if (propsFile.exists()) {
-                            propsFile.readLines().forEach { line ->
-                                val eq = line.indexOf('=')
-                                if (eq > 0) props[line.substring(0, eq).trim()] = props[line.substring(eq + 1).trim()]
-                            }
-                        }
+                        val props: Map<String, String> = if (propsFile.exists()) {
+                            propsFile.readLines()
+                                .filter { it.contains('=') }
+                                .associate { it.substringBefore('=').trim() to it.substringAfter('=').trim() }
+                        } else emptyMap<String, String>()
                         keyAlias = props["keyAlias"]
                         keyPassword = props["keyPassword"]
                         storeFile = props["storeFile"]?.let { file(it) }
