@@ -21,111 +21,188 @@ jobs:
         run: python -m pytest -v
 
   build-android:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
-        with:
-          distribution: "temurin"
-          java-version: "21"
-      - uses: subosito/flutter-action@v2
-        with:
-          channel: "stable"
-      - name: Generate Android runner & apply permissions
-        working-directory: app
-        run: |
-          flutter create --org com.yeling --project-name yeling_chat --platforms=android .
-          rm -f test/widget_test.dart
-          cp native_config/android/AndroidManifest.xml android/app/src/main/AndroidManifest.xml
-          mkdir -p android/app/src/main/res/raw
-          cp native_config/sounds/calypso.wav android/app/src/main/res/raw/calypso.wav
-          cp native_config/android/keep.xml android/app/src/main/res/raw/keep.xml
-          python3 - <<'EOF'
-          from pathlib import Path
-          import re
-          for name in ("android/app/build.gradle", "android/app/build.gradle.kts"):
-              p = Path(name)
-              if p.exists():
-                  txt = p.read_text(encoding="utf-8")
-                  txt = re.sub(r"minSdk\s*=\s*flutter\.minSdkVersion", "minSdk = 24", txt)
-                  txt = re.sub(r"minSdk\s+flutter\.minSdkVersion", "minSdk 24", txt)
-                  txt = re.sub(r"minSdkVersion\s+flutter\.minSdkVersion", "minSdkVersion 24", txt)
-                  txt = re.sub(r"\bcompileSdk\s*=\s*(?:flutter\.compileSdkVersion|\d+)", "compileSdk = 36", txt)
-                  txt = re.sub(r"\bcompileSdk\s+(?:flutter\.compileSdkVersion|\d+)", "compileSdk 36", txt)
-                  txt = re.sub(r"\bcompileSdkVersion\s+(?:flutter\.compileSdkVersion|\d+)", "compileSdkVersion 36", txt)
-                  p.write_text(txt, encoding="utf-8")
+      runs-on: ubuntu-latest
+      steps:
+        - uses: actions/checkout@v4
+        - uses: actions/setup-java@v4
+          with:
+            distribution: "temurin"
+            java-version: "21"
+        - uses: subosito/flutter-action@v2
+          with:
+            channel: "stable"
+        - name: Generate Android runner & apply permissions
+          working-directory: app
+          run: |
+            flutter create --org com.yeling --project-name yeling_chat --platforms=android .
+            rm -f test/widget_test.dart
+            cp native_config/android/AndroidManifest.xml android/app/src/main/AndroidManifest.xml
+            mkdir -p android/app/src/main/res/raw
+            cp native_config/sounds/calypso.wav android/app/src/main/res/raw/calypso.wav
+            cp native_config/android/keep.xml android/app/src/main/res/raw/keep.xml
+            python3 - <<'EOF'
+            from pathlib import Path
+            import re
 
-          root_kts = Path("android/build.gradle.kts")
-          if root_kts.exists():
-              hook_kts = (
-                  "subprojects {\n"
-                  "    afterEvaluate {\n"
-                  "        if (plugins.hasPlugin(\"com.android.library\")) {\n"
-                  "            extensions.findByName(\"android\")?.let { ext ->\n"
-                  "                val getIntSdk = ext::class.java.methods.firstOrNull {\n"
-                  "                    it.name == \"getCompileSdk\" && it.parameterCount == 0\n"
-                  "                }?.invoke(ext) as? Int\n"
-                  "                val curStr = ext::class.java.methods.firstOrNull {\n"
-                  "                    it.name == \"getCompileSdkVersion\" && it.parameterCount == 0\n"
-                  "                }?.invoke(ext)?.toString() ?: \"\"\n"
-                  "                val curNum = getIntSdk ?: Regex(\"[0-9]+\").find(curStr)?.value?.toIntOrNull() ?: 0\n"
-                  "                if (curNum < 36) {\n"
-                  "                    val setSdk = ext::class.java.methods.firstOrNull {\n"
-                  "                        it.name == \"setCompileSdk\" && it.parameterCount == 1 &&\n"
-                  "                            it.parameterTypes[0].name in setOf(\"java.lang.Integer\", \"int\")\n"
-                  "                    } ?: ext::class.java.methods.firstOrNull {\n"
-                  "                        it.name == \"setCompileSdkVersion\" && it.parameterCount == 1 &&\n"
-                  "                            it.parameterTypes[0].name == \"int\"\n"
-                  "                    }\n"
-                  "                    setSdk?.invoke(ext, 36)\n"
-                  "                }\n"
-                  "            }\n"
-                  "        }\n"
-                  "    }\n"
-                  "}\n\n"
-              )
-              txt = root_kts.read_text(encoding="utf-8")
-              if "subprojects {" in txt:
-                  txt = re.sub(r"(?m)^subprojects\s*\{", hook_kts + "subprojects {", txt, count=1)
-              else:
-                  txt += "\n" + hook_kts
-              root_kts.write_text(txt, encoding="utf-8")
-              print("=== Patched android/build.gradle.kts ===")
-              print(txt)
+            signing_kts = """    signingConfigs {
+                    create("release") {
+                        val props = java.util.Properties()
+                        val propsFile = rootProject.file("key.properties")
+                        if (propsFile.exists()) {
+                            propsFile.inputStream().use { props.load(it) }
+                        }
+                        keyAlias = props.getProperty("keyAlias")
+                        keyPassword = props.getProperty("keyPassword")
+                        storeFile = props.getProperty("storeFile")?.let { file(it) }
+                        storePassword = props.getProperty("storePassword")
+                    }
+                }
 
-          root_groovy = Path("android/build.gradle")
-          if root_groovy.exists():
-              hook_groovy = (
-                  "\nsubprojects {\n"
-                  "    afterEvaluate { project ->\n"
-                  "        if (project.plugins.hasPlugin('com.android.library') && project.hasProperty('android')) {\n"
-                  "            project.android {\n"
-                  "                compileSdkVersion 36\n"
-                  "            }\n"
-                  "        }\n"
-                  "    }\n"
-                  "}\n"
-              )
-              txt = root_groovy.read_text(encoding="utf-8")
-              txt = re.sub(r"(?m)^subprojects\s*\{", hook_groovy + "subprojects {", txt, count=1)
-              root_groovy.write_text(txt, encoding="utf-8")
-          EOF
-      - name: Analyze & Test Flutter
-        working-directory: app
-        run: |
-          flutter pub get
-          flutter analyze --no-fatal-infos
-          flutter test
-      - name: Build Android Release APK
-        working-directory: app
-        run: |
-          flutter build apk --release
-          unzip -l build/app/outputs/flutter-apk/app-release.apk | grep -i "\.wav"
-      - name: Upload Android APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: YelingChat-Android-APK
-          path: app/build/app/outputs/flutter-apk/app-release.apk
+                buildTypes {"""
+
+            signing_groovy = """    signingConfigs {
+                    release {
+                        def props = new Properties()
+                        def propsFile = rootProject.file('key.properties')
+                        if (propsFile.exists()) {
+                            propsFile.withInputStream { props.load(it) }
+                        }
+                        keyAlias props.getProperty('keyAlias')
+                        keyPassword props.getProperty('keyPassword')
+                        storeFile props.getProperty('storeFile') ? file(props.getProperty('storeFile')) : null
+                        storePassword props.getProperty('storePassword')
+                    }
+                }
+
+                buildTypes {"""
+
+            for name in ("android/app/build.gradle", "android/app/build.gradle.kts"):
+                p = Path(name)
+                if p.exists():
+                    txt = p.read_text(encoding="utf-8")
+                    txt = re.sub(r"minSdk\s*=\s*flutter\.minSdkVersion", "minSdk = 24", txt)
+                    txt = re.sub(r"minSdk\s+flutter\.minSdkVersion", "minSdk 24", txt)
+                    txt = re.sub(r"minSdkVersion\s+flutter\.minSdkVersion", "minSdkVersion 24", txt)
+                    txt = re.sub(r"\bcompileSdk\s*=\s*(?:flutter\.compileSdkVersion|\d+)", "compileSdk = 36", txt)
+                    txt = re.sub(r"\bcompileSdk\s+(?:flutter\.compileSdkVersion|\d+)", "compileSdk 36", txt)
+                    txt = re.sub(r"\bcompileSdkVersion\s+(?:flutter\.compileSdkVersion|\d+)", "compileSdkVersion 36", txt)
+
+                    if name.endswith(".kts"):
+                        if 'create("release")' not in txt:
+                            txt = txt.replace("buildTypes {", signing_kts, 1)
+                        txt = txt.replace(
+                            'signingConfig = signingConfigs.getByName("debug")',
+                            'signingConfig = signingConfigs.getByName("release")',
+                        )
+                    else:
+                        if "signingConfigs {" not in txt:
+                            txt = txt.replace("buildTypes {", signing_groovy, 1)
+                        txt = re.sub(
+                            r"signingConfig\s*=?\s*signingConfigs\.debug",
+                            "signingConfig signingConfigs.release",
+                            txt,
+                        )
+
+                    p.write_text(txt, encoding="utf-8")
+
+            root_kts = Path("android/build.gradle.kts")
+            if root_kts.exists():
+                hook_kts = (
+                    "subprojects {\n"
+                    "    afterEvaluate {\n"
+                    "        if (plugins.hasPlugin(\"com.android.library\")) {\n"
+                    "            extensions.findByName(\"android\")?.let { ext ->\n"
+                    "                val getIntSdk = ext::class.java.methods.firstOrNull {\n"
+                    "                    it.name == \"getCompileSdk\" && it.parameterCount == 0\n"
+                    "                }?.invoke(ext) as? Int\n"
+                    "                val curStr = ext::class.java.methods.firstOrNull {\n"
+                    "                    it.name == \"getCompileSdkVersion\" && it.parameterCount == 0\n"
+                    "                }?.invoke(ext)?.toString() ?: \"\"\n"
+                    "                val curNum = getIntSdk ?: Regex(\"[0-9]+\").find(curStr)?.value?.toIntOrNull() ?: 0\n"
+                    "                if (curNum < 36) {\n"
+                    "                    val setSdk = ext::class.java.methods.firstOrNull {\n"
+                    "                        it.name == \"setCompileSdk\" && it.parameterCount == 1 &&\n"
+                    "                        it.parameterTypes[0].name in setOf(\"java.lang.Integer\", \"int\")\n"
+                    "                    } ?: ext::class.java.methods.firstOrNull {\n"
+                    "                        it.name == \"setCompileSdkVersion\" && it.parameterCount == 1 &&\n"
+                    "                        it.parameterTypes[0].name == \"int\"\n"
+                    "                    }\n"
+                    "                    setSdk?.invoke(ext, 36)\n"
+                    "                }\n"
+                    "            }\n"
+                    "        }\n"
+                    "    }\n"
+                    "}\n\n"
+                )
+                txt = root_kts.read_text(encoding="utf-8")
+                if "subprojects {" in txt:
+                    txt = re.sub(r"(?m)^subprojects\s*\{", hook_kts + "subprojects {", txt, count=1)
+                else:
+                    txt += "\n" + hook_kts
+                root_kts.write_text(txt, encoding="utf-8")
+                print("=== Patched android/build.gradle.kts ===")
+                print(txt)
+
+            root_groovy = Path("android/build.gradle")
+            if root_groovy.exists():
+                hook_groovy = (
+                    "\nsubprojects {\n"
+                    "    afterEvaluate { project ->\n"
+                    "        if (project.plugins.hasPlugin('com.android.library') && project.hasProperty('android')) {\n"
+                    "            project.android {\n"
+                    "                compileSdkVersion 36\n"
+                    "            }\n"
+                    "        }\n"
+                    "    }\n"
+                    "}\n"
+                )
+                txt = root_groovy.read_text(encoding="utf-8")
+                txt = re.sub(r"(?m)^subprojects\s*\{", hook_groovy + "subprojects {", txt, count=1)
+                root_groovy.write_text(txt, encoding="utf-8")
+            EOF
+        - name: Configure Android Release Signing
+          working-directory: app
+          env:
+            ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+            ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+            ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+            ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          run: |
+            if [ -z "$ANDROID_KEYSTORE_BASE64" ] || [ -z "$ANDROID_KEYSTORE_PASSWORD" ] || [ -z "$ANDROID_KEY_ALIAS" ] || [ -z "$ANDROID_KEY_PASSWORD" ]; then
+              echo "::error::Missing Android signing secrets. Please set ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, and ANDROID_KEY_PASSWORD in GitHub repository Secrets."
+              exit 1
+            fi
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > android/app/upload-keystore.jks
+            python3 - <<'EOF'
+            import os
+            from pathlib import Path
+            def esc(v: str) -> str:
+                return v.replace("\\", "\\\\")
+            content = (
+                f"storePassword={esc(os.environ['ANDROID_KEYSTORE_PASSWORD'])}\n"
+                f"keyPassword={esc(os.environ['ANDROID_KEY_PASSWORD'])}\n"
+                f"keyAlias={esc(os.environ['ANDROID_KEY_ALIAS'])}\n"
+                "storeFile=upload-keystore.jks\n"
+            )
+            Path("android/key.properties").write_text(content, encoding="utf-8")
+            EOF
+        - name: Analyze & Test Flutter
+          working-directory: app
+          run: |
+            flutter pub get
+            flutter analyze --no-fatal-infos
+            flutter test
+        - name: Build Android Release APK
+          working-directory: app
+          run: |
+            flutter build apk --release
+            unzip -l build/app/outputs/flutter-apk/app-release.apk | grep -i "\.wav"
+            keytool -printcert -jarfile build/app/outputs/flutter-apk/app-release.apk | grep -E "Owner:|SHA256:" || true
+        - name: Upload Android APK
+          uses: actions/upload-artifact@v4
+          with:
+            name: YelingChat-Android-APK
+            path: app/build/app/outputs/flutter-apk/app-release.apk
 
   build-ios:
     runs-on: macos-latest
