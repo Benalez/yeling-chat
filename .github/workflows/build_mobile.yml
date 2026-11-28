@@ -46,15 +46,18 @@ jobs:
 
             signing_kts = """    signingConfigs {
                     create("release") {
-                        val props = java.util.Properties()
                         val propsFile = rootProject.file("key.properties")
+                        val props = HashMap<String, String>()
                         if (propsFile.exists()) {
-                            propsFile.inputStream().use { props.load(it) }
+                            propsFile.readLines().forEach { line ->
+                                val eq = line.indexOf('=')
+                                if (eq > 0) props[line.substring(0, eq).trim()] = props[line.substring(eq + 1).trim()]
+                            }
                         }
-                        keyAlias = props.getProperty("keyAlias")
-                        keyPassword = props.getProperty("keyPassword")
-                        storeFile = props.getProperty("storeFile")?.let { file(it) }
-                        storePassword = props.getProperty("storePassword")
+                        keyAlias = props["keyAlias"]
+                        keyPassword = props["keyPassword"]
+                        storeFile = props["storeFile"]?.let { file(it) }
+                        storePassword = props["storePassword"]
                     }
                 }
 
